@@ -128,7 +128,9 @@ class FakeNative extends GeofenceService {
     });
   }
 
-  @override
+  /// Test driver: acts as the native tracker deciding that [id] was reached.
+  /// The real app has no such call; it only reports positions to
+  /// [multiTriggerAt], and native code decides.
   Future<void> multiTrigger(String id) async {
     triggeredIds.add(id);
     entry(id)['distanceFired'] = true;

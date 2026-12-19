@@ -160,8 +160,6 @@ class GeofenceService {
       _channel.invokeMethod<void>('multiDismiss', {'id': id});
   Future<void> multiSnooze(String id, int minutes) => _channel
       .invokeMethod<void>('multiSnooze', {'id': id, 'minutes': minutes});
-  Future<void> multiTrigger(String id) =>
-      _channel.invokeMethod<void>('multiTrigger', {'id': id});
   Future<void> multiTriggerAt(String id, Position position) =>
       _channel.invokeMethod<void>('multiTriggerAt', {
         'id': id,

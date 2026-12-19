@@ -5,6 +5,8 @@
 *.log
 *.pyc
 *.swp
+# LibreOffice and OpenOffice lock files end in "#", so *.lock does not match them.
+.~lock.*#
 .buildlog/
 .history
 
