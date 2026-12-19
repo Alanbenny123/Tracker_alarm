@@ -551,7 +551,12 @@ object MultiAlarmRuntime {
         }
     }
 
-    /** Flutter's visible GPS path must prove proximity to this alarm's own destination. */
+    /**
+     * Flutter's visible GPS path must prove proximity to this alarm's own destination.
+     * Flutter reports only a wall-clock timestamp, so a badly wrong phone clock
+     * can still reject its fixes. That is acceptable: this is a second opinion,
+     * and the native tracker judges freshness on the monotonic clock.
+     */
     @Synchronized fun triggerAt(context: Context, id: String, latitude: Double,
                                 longitude: Double, accuracy: Double, fixAt: Long) {
         val entry = read(context).firstOrNull { it.id == id && it.monitoring() } ?: return
@@ -673,11 +678,14 @@ object MultiAlarmRuntime {
 
     @Synchronized fun checkLocation(context: Context, location: Location): Long {
         checkDue(context)
-        if (System.currentTimeMillis() - location.time !in 0..30_000L) return 30_000L
+        // Freshness is judged on the monotonic clock, so a phone clock that is
+        // wrong or disagrees with GPS time cannot make every fix look stale.
+        if (!LocationEvidence.fresh(location)) return 30_000L
         if (!LocationEvidence.validCoordinates(location)) return 5_000L
+        val fixTime = LocationEvidence.phoneTime(location)
         // Providers can deliver fixes out of order. An older precise GPS fix can
         // still prove arrival, but must not create a backwards travel segment.
-        val previous = previousFix?.takeIf { location.time >= it.time }
+        val previous = previousFix?.takeIf { LocationEvidence.notOlder(location, it) }
         if (previous != null || previousFix == null) previousFix = Location(location)
         val entries = live(context)
         if (entries.none { !it.distanceFired && it.distanceReady(System.currentTimeMillis()) }) {
@@ -687,11 +695,11 @@ object MultiAlarmRuntime {
         val reached = mutableListOf<Triple<Entry, Float, Double>>()
         var speedInterval = 30_000L
         for (entry in entries) {
-            if (location.time < entry.monitoringSince || entry.distanceFired || !entry.distanceReady(System.currentTimeMillis())) continue
+            if (fixTime < entry.monitoringSince || entry.distanceFired || !entry.distanceReady(System.currentTimeMillis())) continue
             val distances = FloatArray(1)
             Location.distanceBetween(location.latitude, location.longitude, entry.latitude, entry.longitude, distances)
             val remaining = distances[0] - entry.radius
-            val crossing = if (previous != null && previous.time >= maxOf(entry.startedAt, entry.cycleDay, entry.monitoringSince))
+            val crossing = if (previous != null && LocationEvidence.phoneTime(previous) >= maxOf(entry.startedAt, entry.cycleDay, entry.monitoringSince))
                 DestinationCrossing.fraction(previous, location, entry.latitude, entry.longitude, entry.radius)
                 else null
             if (remaining <= 5_000f && location.hasSpeed() && location.speed > 1f) {

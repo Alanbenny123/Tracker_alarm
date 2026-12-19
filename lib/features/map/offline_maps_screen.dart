@@ -42,9 +42,11 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
     await _install(uri);
   }
 
-  Future<void> _install(Uri uri) async {
+  Future<void> _install(Uri uri, {OfflinePackListing? listing}) async {
     try {
-      await ref.read(offlinePacksProvider).download(uri);
+      await ref
+          .read(offlinePacksProvider)
+          .download(uri, sha256: listing?.sha256, bytes: listing?.bytes);
       if (!mounted) return;
       link.clear();
       ScaffoldMessenger.of(
@@ -204,7 +206,7 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
               trailing: const Icon(Icons.download_outlined),
               onTap: controller.downloading
                   ? null
-                  : () => _install(listing.url),
+                  : () => _install(listing.url, listing: listing),
             ),
           const SizedBox(height: 24),
           Text(
@@ -213,7 +215,7 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Use a prepared regional pack link if it is not in the list above.',
+            'Use a prepared regional pack link if it is not in the list above. Links you add yourself cannot be checked against the region list, so only use a source you trust.',
           ),
           const SizedBox(height: 12),
           TextField(

@@ -68,7 +68,9 @@ class OfflinePacksController extends ChangeNotifier {
     }
   }
 
-  Future<void> download(Uri url) async {
+  /// Pass a catalog listing's [sha256] and [bytes] to have the archive checked
+  /// against them. A link typed in by the user has neither and is not verified.
+  Future<void> download(Uri url, {String? sha256, int? bytes}) async {
     if (downloading) return;
     await load();
     if (_store == null) throw StateError(error ?? 'Offline maps unavailable');
@@ -80,6 +82,8 @@ class OfflinePacksController extends ChangeNotifier {
     try {
       await _store!.download(
         url,
+        expectedSha256: sha256,
+        expectedBytes: bytes,
         onProgress: (received, total) {
           receivedBytes = received;
           totalBytes = total;

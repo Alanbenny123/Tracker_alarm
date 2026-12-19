@@ -18,6 +18,7 @@ import org.robolectric.shadows.ShadowAlarmManager
 import org.robolectric.shadows.ShadowMediaPlayer
 import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
 import java.util.Calendar
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.EventChannel
@@ -46,6 +47,8 @@ class AlarmRuntimeTest {
     private var base = 0L
 
     @Before fun reset() {
+        // Give the monotonic clock room to place fixes in the past.
+        ShadowSystemClock.advanceBy(Duration.ofHours(1))
         AlarmStatusEvents.onCancel(null)
         app.getSharedPreferences("destination_monitor", Context.MODE_PRIVATE).edit().clear().commit()
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
@@ -72,10 +75,27 @@ class AlarmRuntimeTest {
         latitude = 0.0
         this.longitude = longitude
         time = base + offset
-        elapsedRealtimeNanos = (100_000L + offset) * 1_000_000
+        // The same instant on the monotonic clock, which is what freshness is
+        // judged by: it is as old as `time` says it is, measured from now.
+        elapsedRealtimeNanos = (SystemClock.elapsedRealtimeNanos() / 1_000_000L -
+            (System.currentTimeMillis() - (base + offset))) * 1_000_000L
         this.accuracy = accuracy
         speed = 90f
     }
+
+    /**
+     * A fix produced [ageMs] ago whose own timestamp is off by [timeSkewMs], as
+     * with GPS time on a phone whose clock was set wrongly.
+     */
+    private fun skewedFix(ageMs: Long, timeSkewMs: Long, longitude: Double = 0.0) =
+        Location("gps").apply {
+            latitude = 0.0
+            this.longitude = longitude
+            time = System.currentTimeMillis() - ageMs + timeSkewMs
+            elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() - ageMs * 1_000_000L
+            accuracy = 5f
+            speed = 90f
+        }
 
     private fun legacy(status: String = "active") {
         app.getSharedPreferences("destination_monitor", Context.MODE_PRIVATE).edit()
@@ -526,7 +546,11 @@ class AlarmRuntimeTest {
         val resume = Result()
         MultiAlarmRuntime.pause(app, "paused", false, resume)
         assertTrue(resume.success)
-        val current = fix(0.004, 10_000).apply { time = System.currentTimeMillis() }
+        // A fix produced right now, after the alarm resumed: stamp both clocks.
+        val current = fix(0.004, 10_000).apply {
+            time = System.currentTimeMillis()
+            elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+        }
         MultiAlarmRuntime.checkLocation(app, current)
         assertNull(MultiAlarmRuntime.ringing(app))
         MultiAlarmRuntime.checkLocation(app, Location(current).apply { longitude = 0.0 })
@@ -586,9 +610,66 @@ class AlarmRuntimeTest {
         shadowOf(manager).simulateLocation(position)
         shadowOf(Looper.getMainLooper()).idle()
         val health = MultiTrackingService.health(app)
-        assertEquals(position.time, health["lastGpsFixAt"])
+        // Reported on the phone's clock, so allow for the fix being converted.
+        assertEquals(position.time.toDouble(), (health["lastGpsFixAt"] as Long).toDouble(), 2_000.0)
         assertEquals(12.0, health["gpsAccuracy"])
         controller.destroy()
+    }
+
+    @Test fun aWrongPhoneClockCannotHideOrAgeFreshGpsFixes() {
+        // GPS time ahead of, and behind, the phone clock by seconds and minutes.
+        listOf(-600_000L, -45_000L, 5_000L, 600_000L).forEach { skew ->
+            save(entry("clock"))
+            MultiAlarmRuntime.checkLocation(app, skewedFix(ageMs = 1_000, timeSkewMs = skew))
+            assertEquals("skew $skew ms", "triggered", MultiAlarmRuntime.live(app).single().status)
+        }
+    }
+
+    @Test fun aCachedFixIsRejectedEvenWhenItsTimestampLooksCurrent() {
+        save(entry("cached"))
+        // Stamped "now", but produced two minutes ago on the monotonic clock.
+        val cached = skewedFix(ageMs = 120_000, timeSkewMs = 120_000)
+        assertTrue(kotlin.math.abs(cached.time - System.currentTimeMillis()) < 2_000)
+        assertEquals(30_000L, MultiAlarmRuntime.checkLocation(app, cached))
+        assertEquals("active", MultiAlarmRuntime.live(app).single().status)
+        assertNull(MultiGeofenceReceiver.verifiedDistance(
+            MultiAlarmRuntime.live(app).single(), cached, System.currentTimeMillis()))
+    }
+
+    @Test fun aFixFromBeforeMonitoringBeganStillCannotRingOnAWrongPhoneClock() {
+        save(entry("early").copy(monitoringSince = System.currentTimeMillis() - 500))
+        // Ten seconds old on the monotonic clock, though its own time says "now".
+        MultiAlarmRuntime.checkLocation(app, skewedFix(ageMs = 10_000, timeSkewMs = 10_000))
+        assertEquals("active", MultiAlarmRuntime.live(app).single().status)
+        MultiAlarmRuntime.checkLocation(app, skewedFix(ageMs = 100, timeSkewMs = -600_000))
+        assertEquals("triggered", MultiAlarmRuntime.live(app).single().status)
+    }
+
+    @Test fun geofenceBackupJudgesFreshnessOnTheMonotonicClockToo() {
+        val alarm = entry("backup")
+        val now = System.currentTimeMillis()
+        assertNotNull(MultiGeofenceReceiver.verifiedDistance(
+            alarm, skewedFix(ageMs = 2_000, timeSkewMs = -600_000), now))
+        assertNotNull(MultiGeofenceReceiver.verifiedDistance(
+            alarm, skewedFix(ageMs = 2_000, timeSkewMs = 600_000), now))
+        assertNull(MultiGeofenceReceiver.verifiedDistance(
+            alarm, skewedFix(ageMs = 90_000, timeSkewMs = 90_000), now))
+    }
+
+    @Test fun trackingServiceReportsFixTimeOnThePhoneClockWhenGpsTimeDisagrees() {
+        save(entry("tracking", 0.02))
+        val controller = Robolectric.buildService(MultiTrackingService::class.java)
+            .create().startCommand(0, 1)
+        val manager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        try {
+            val position = skewedFix(ageMs = 3_000, timeSkewMs = -600_000).apply { accuracy = 12f }
+            shadowOf(manager).simulateLocation(position)
+            shadowOf(Looper.getMainLooper()).idle()
+            val health = MultiTrackingService.health(app)
+            assertEquals(12.0, health["gpsAccuracy"])
+            val expected = System.currentTimeMillis() - 3_000
+            assertEquals(expected.toDouble(), (health["lastGpsFixAt"] as Long).toDouble(), 2_000.0)
+        } finally { controller.destroy() }
     }
 
     @Test fun completedRepeatCycleIsArchivedSeparatelyFromNextCycle() {

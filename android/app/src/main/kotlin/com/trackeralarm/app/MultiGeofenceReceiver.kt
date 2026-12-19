@@ -13,9 +13,9 @@ class MultiGeofenceReceiver : BroadcastReceiver() {
         /** Reject delayed or unverifiable backup events; live GPS can still alert. */
         internal fun verifiedDistance(alarm: MultiAlarmRuntime.Entry, location: Location?, now: Long): Float? {
             if (location == null || !LocationEvidence.usable(location, alarm.radius) ||
-                now - location.time !in 0..30_000L ||
-                location.time < alarm.monitoringSince ||
-                location.time < alarm.cycleDay) return null
+                !LocationEvidence.fresh(location, now)) return null
+            val fixTime = LocationEvidence.phoneTime(location, now)
+            if (fixTime < alarm.monitoringSince || fixTime < alarm.cycleDay) return null
             val distance = FloatArray(1).also {
                 Location.distanceBetween(location.latitude, location.longitude,
                     alarm.latitude, alarm.longitude, it)

@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:archive/archive_io.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,17 +15,31 @@ import '../models/travel_mode.dart';
 const defaultOfflinePackCatalogUrl =
     'https://raw.githubusercontent.com/Alanbenny123/offline_maps/main/offline-packs/catalog.json';
 
+/// Largest pack archive the app will download or install.
+const maxOfflinePackArchiveBytes = 750 * 1024 * 1024;
+
+final _sha256Pattern = RegExp(r'^[0-9a-fA-F]{64}$');
+
 @immutable
 class OfflinePackListing {
   const OfflinePackListing({
     required this.id,
     required this.name,
     required this.url,
+    required this.sha256,
+    this.bytes,
   });
 
   final String id;
   final String name;
   final Uri url;
+
+  /// Lowercase hex SHA-256 of the ZIP. A download that differs is rejected, so
+  /// a changed or tampered file is never unpacked.
+  final String sha256;
+
+  /// Exact archive size, when the catalog lists it.
+  final int? bytes;
 
   static List<OfflinePackListing> parseCatalog(Object? data) {
     if (data is! Map<String, dynamic> ||
@@ -39,21 +56,35 @@ class OfflinePackListing {
       if (item is! Map<String, dynamic> ||
           item['id'] is! String ||
           item['name'] is! String ||
-          item['url'] is! String) {
+          item['url'] is! String ||
+          item['sha256'] is! String) {
         throw const FormatException('Invalid offline map listing');
       }
       final id = item['id'] as String;
       final name = item['name'] as String;
       final url = Uri.tryParse(item['url'] as String);
+      final digest = item['sha256'] as String;
+      final size = item['bytes'];
       if (!RegExp(r'^[a-z0-9][a-z0-9_-]{1,63}$').hasMatch(id) ||
           !seen.add(id) ||
           name.trim().isEmpty ||
           url == null ||
           url.scheme != 'https' ||
-          url.host.isEmpty) {
+          url.host.isEmpty ||
+          !_sha256Pattern.hasMatch(digest) ||
+          (size != null &&
+              (size is! int ||
+                  size <= 0 ||
+                  size > maxOfflinePackArchiveBytes))) {
         throw const FormatException('Invalid offline map listing');
       }
-      return OfflinePackListing(id: id, name: name.trim(), url: url);
+      return OfflinePackListing(
+        id: id,
+        name: name.trim(),
+        url: url,
+        sha256: digest.toLowerCase(),
+        bytes: size as int?,
+      );
     }).toList();
   }
 }
@@ -287,10 +318,10 @@ class OfflinePackStore {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     try {
-      final request = await client.getUrl(url);
-      request.headers.set(HttpHeaders.userAgentHeader, 'DestinationAlarm/1.0');
-      final response = await request.close().timeout(
-        const Duration(seconds: 15),
+      final response = await _open(
+        client,
+        url,
+        timeout: const Duration(seconds: 15),
       );
       if (response.statusCode != HttpStatus.ok) {
         throw HttpException(
@@ -349,12 +380,21 @@ class OfflinePackStore {
 
   /// Downloads one prepared pack. The archive URL should be hosted as a static
   /// file; no app server or Google Maps API is needed for the download.
+  ///
+  /// Pass the catalog's [expectedSha256] and [expectedBytes] so a changed,
+  /// truncated, or tampered archive is rejected before anything is unpacked.
+  /// Without them only the archive's structure is checked.
   Future<OfflinePack> download(
     Uri url, {
+    String? expectedSha256,
+    int? expectedBytes,
     void Function(int received, int? total)? onProgress,
   }) async {
     if (url.scheme != 'https') {
       throw const FormatException('Offline pack links must use HTTPS');
+    }
+    if (expectedSha256 != null && !_sha256Pattern.hasMatch(expectedSha256)) {
+      throw const FormatException('Invalid offline pack checksum');
     }
     await root.create(recursive: true);
     final temp = File(
@@ -363,16 +403,14 @@ class OfflinePackStore {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
     try {
-      final request = await client.getUrl(url);
-      request.headers.set(HttpHeaders.userAgentHeader, 'DestinationAlarm/1.0');
-      final response = await request.close();
+      final response = await _open(client, url);
       if (response.statusCode != HttpStatus.ok) {
         throw HttpException(
           'Pack download failed (${response.statusCode})',
           uri: url,
         );
       }
-      const maxArchiveBytes = 750 * 1024 * 1024;
+      final maxArchiveBytes = expectedBytes ?? maxOfflinePackArchiveBytes;
       final total = response.contentLength < 0 ? null : response.contentLength;
       if (total != null && total > maxArchiveBytes) {
         throw const FormatException('Offline pack is too large');
@@ -380,7 +418,8 @@ class OfflinePackStore {
       final sink = temp.openWrite();
       var received = 0;
       try {
-        await for (final chunk in response) {
+        // A stalled connection must fail, not hang the download forever.
+        await for (final chunk in response.timeout(_idleTimeout)) {
           received += chunk.length;
           if (received > maxArchiveBytes) {
             throw const FormatException('Offline pack is too large');
@@ -392,11 +431,69 @@ class OfflinePackStore {
       } finally {
         await sink.close();
       }
+      if (expectedSha256 != null) {
+        await verifyArchive(temp, sha256: expectedSha256, bytes: expectedBytes);
+      }
       return await installZip(temp);
     } finally {
       client.close(force: true);
       if (await temp.exists()) await temp.delete();
     }
+  }
+
+  /// Throws unless [archive] is exactly the file a catalog entry described.
+  Future<void> verifyArchive(
+    File archive, {
+    required String sha256,
+    int? bytes,
+  }) async {
+    if (bytes != null && await archive.length() != bytes) {
+      throw const FormatException(
+        'Offline pack size does not match its listing',
+      );
+    }
+    final digest = await crypto.sha256.bind(archive.openRead()).first;
+    if (digest.toString() != sha256.toLowerCase()) {
+      throw const FormatException('Offline pack failed its integrity check');
+    }
+  }
+
+  static const _idleTimeout = Duration(seconds: 30);
+  static const _maxRedirects = 5;
+
+  /// Opens [url] and follows redirects by hand, so no hop can leave HTTPS.
+  static Future<HttpClientResponse> _open(
+    HttpClient client,
+    Uri url, {
+    Duration timeout = _idleTimeout,
+  }) async {
+    var current = url;
+    for (var hop = 0; hop <= _maxRedirects; hop++) {
+      final request = await client.getUrl(current);
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.userAgentHeader, 'DestinationAlarm/1.0');
+      final response = await request.close().timeout(timeout);
+      if (!const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+        return response;
+      }
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      await response.drain<void>().timeout(timeout);
+      current = redirectTarget(current, location);
+    }
+    throw HttpException('Too many redirects', uri: url);
+  }
+
+  /// Where a redirect from [from] leads. Anything but HTTPS is refused.
+  @visibleForTesting
+  static Uri redirectTarget(Uri from, String? location) {
+    if (location == null || location.isEmpty) {
+      throw HttpException('Redirect without a location', uri: from);
+    }
+    final next = from.resolve(location);
+    if (next.scheme != 'https' || next.host.isEmpty) {
+      throw const FormatException('Offline map downloads must stay on HTTPS');
+    }
+    return next;
   }
 
   /// Also used by tests and by future import flows. Rejects links, traversal,
@@ -512,26 +609,23 @@ class OfflinePackStore {
   }
 
   Future<List<_OfflineEntry>> _readPlaces(OfflinePack pack) {
-    if (!_placeCache.containsKey(pack.directory.path)) {
-      // Keep one region in memory. Users may install many state packs.
-      _placeCache.clear();
-    }
-    return _placeCache.putIfAbsent(
-      pack.directory.path,
-      () => _decodePlaces(pack),
+    final path = pack.directory.path;
+    final cached = _placeCache[path];
+    if (cached != null) return cached;
+    // Keep one region in memory. Users may install many state packs.
+    _placeCache.clear();
+    final pending = _decodePlacesInBackground(path);
+    _placeCache[path] = pending;
+    // A failed read must not stay cached, or retrying could never succeed.
+    unawaited(
+      pending.then<void>(
+        (_) {},
+        onError: (Object _) {
+          if (identical(_placeCache[path], pending)) _placeCache.remove(path);
+        },
+      ),
     );
-  }
-
-  Future<List<_OfflineEntry>> _decodePlaces(OfflinePack pack) async {
-    final file = File('${pack.directory.path}/places.json');
-    if (await file.length() > 100 * 1024 * 1024) {
-      throw const FormatException('Offline place list is too large');
-    }
-    final decoded = jsonDecode(await file.readAsString());
-    if (decoded is! List || decoded.length > 2000000) {
-      throw const FormatException('Invalid offline place list');
-    }
-    return decoded.map((item) => _OfflineEntry.fromJson(item, pack)).toList();
+    return pending;
   }
 
   Future<List<Place>> search(
@@ -543,29 +637,33 @@ class OfflinePackStore {
     final needle = query.trim().toLowerCase();
     if (needle.length < 3) return [];
     final found = <_OfflineEntry>[];
+    scan:
     for (final pack in packs) {
-      for (final entry in await _readPlaces(pack)) {
-        if (entry.place.name.toLowerCase().contains(needle) ||
-            entry.place.address.toLowerCase().contains(needle)) {
-          found.add(entry);
+      final entries = await _readPlaces(pack);
+      for (var i = 0; i < entries.length; i++) {
+        final place = entries[i].place;
+        if (place.name.toLowerCase().contains(needle) ||
+            place.address.toLowerCase().contains(needle)) {
+          found.add(entries[i]);
+          // With no reference point, the first matches are the answer.
+          if (near == null && found.length >= limit) break scan;
         }
+        if (i % _scanSlice == _scanSlice - 1) await _yieldToUi();
       }
     }
-    if (near != null) {
-      found.sort(
-        (a, b) =>
-            const Distance()(
-              near,
-              LatLng(a.place.latitude, a.place.longitude),
-            ).compareTo(
-              const Distance()(
-                near,
-                LatLng(b.place.latitude, b.place.longitude),
-              ),
-            ),
-      );
+    if (near == null) {
+      return found.take(limit).map((entry) => entry.place).toList();
     }
-    return found.take(limit).map((entry) => entry.place).toList();
+    // Measure each distance once instead of twice per sort comparison.
+    const distance = Distance();
+    final ranked = [
+      for (final entry in found)
+        (
+          distance(near, LatLng(entry.place.latitude, entry.place.longitude)),
+          entry.place,
+        ),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    return [for (final item in ranked.take(limit)) item.$2];
   }
 
   Future<List<Place>> nearby(
@@ -575,34 +673,70 @@ class OfflinePackStore {
     double radiusMetres = 5000,
     int limit = 30,
   }) async {
-    final found = <_OfflineEntry>[];
+    const distance = Distance();
+    final found = <(double, Place)>[];
     for (final pack in packs) {
       if (!pack.contains(center.latitude, center.longitude)) continue;
-      for (final entry in await _readPlaces(pack)) {
-        if (entry.mode == mode &&
-            const Distance()(
-                  center,
-                  LatLng(entry.place.latitude, entry.place.longitude),
-                ) <=
-                radiusMetres) {
-          found.add(entry);
+      final entries = await _readPlaces(pack);
+      for (var i = 0; i < entries.length; i++) {
+        final entry = entries[i];
+        if (entry.mode == mode) {
+          final metres = distance(
+            center,
+            LatLng(entry.place.latitude, entry.place.longitude),
+          );
+          if (metres <= radiusMetres) found.add((metres, entry.place));
         }
+        if (i % _scanSlice == _scanSlice - 1) await _yieldToUi();
       }
     }
-    found.sort(
-      (a, b) =>
-          const Distance()(
-            center,
-            LatLng(a.place.latitude, a.place.longitude),
-          ).compareTo(
-            const Distance()(
-              center,
-              LatLng(b.place.latitude, b.place.longitude),
-            ),
-          ),
-    );
-    return found.take(limit).map((entry) => entry.place).toList();
+    found.sort((a, b) => a.$1.compareTo(b.$1));
+    return [for (final item in found.take(limit)) item.$2];
   }
+}
+
+const _maxPlacesFileBytes = 100 * 1024 * 1024;
+const _maxPlaces = 2000000;
+
+/// Entries scanned between yields, so a long scan cannot freeze the UI.
+const _scanSlice = 4096;
+
+Future<void> _yieldToUi() => Future<void>.delayed(Duration.zero);
+
+/// Parsing a large place list is slow, so it runs away from the UI isolate.
+/// Only the directory path goes in; only plain entries come back.
+Future<List<_OfflineEntry>> _decodePlacesInBackground(String directoryPath) =>
+    Isolate.run(() => _decodePlacesFile(directoryPath));
+
+Future<List<_OfflineEntry>> _decodePlacesFile(String directoryPath) async {
+  final metadata = jsonDecode(
+    await File('$directoryPath/pack.json').readAsString(),
+  );
+  if (metadata is! Map<String, dynamic>) {
+    throw const FormatException('Invalid offline pack metadata');
+  }
+  final pack = OfflinePack.fromJson(metadata, Directory(directoryPath));
+  final file = File('$directoryPath/places.json');
+  if (await file.length() > _maxPlacesFileBytes) {
+    throw const FormatException('Offline place list is too large');
+  }
+  // Decode while the file streams in, so its whole text is never held at once.
+  final Object? decoded;
+  try {
+    decoded = await file
+        .openRead()
+        .transform(utf8.decoder)
+        .transform(json.decoder)
+        .single;
+  } on StateError {
+    throw const FormatException('Invalid offline place list');
+  }
+  if (decoded is! List || decoded.length > _maxPlaces) {
+    throw const FormatException('Invalid offline place list');
+  }
+  return decoded
+      .map((item) => _OfflineEntry.fromJson(item, pack))
+      .toList(growable: false);
 }
 
 class _OfflineEntry {

@@ -137,13 +137,17 @@ class MultiTrackingService : Service() {
     private fun handleLocation(location: Location) {
         val accuracy = if (location.hasAccuracy() && location.accuracy.isFinite() &&
             location.accuracy >= 0f) location.accuracy else Float.MAX_VALUE
-        val improvesRecentFix = location.time < lastFixAt &&
-            lastFixAt - location.time <= 10_000L && accuracy < lastAccuracy
-        if (System.currentTimeMillis() - location.time in 0..30_000L &&
+        // Fix times are kept on the phone's clock, judged by the monotonic clock,
+        // so the "last GPS update" shown to the user matches the phone even when
+        // GPS time and the phone clock disagree.
+        val fixTime = LocationEvidence.phoneTime(location)
+        val improvesRecentFix = fixTime < lastFixAt &&
+            lastFixAt - fixTime <= 10_000L && accuracy < lastAccuracy
+        if (LocationEvidence.fresh(location) &&
             LocationEvidence.validCoordinates(location) &&
-            (location.time >= lastFixAt || improvesRecentFix)) {
+            (fixTime >= lastFixAt || improvesRecentFix)) {
             lastFixElapsed = SystemClock.elapsedRealtime()
-            lastFixAt = maxOf(lastFixAt, location.time)
+            lastFixAt = maxOf(lastFixAt, fixTime)
             lastAccuracy = accuracy
         }
         val wanted = MultiAlarmRuntime.checkLocation(this, location)

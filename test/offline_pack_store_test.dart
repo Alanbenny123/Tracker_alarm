@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:tracker_alarm/models/travel_mode.dart';
@@ -195,23 +198,228 @@ void main() {
           'id': 'kerala',
           'name': 'Kerala',
           'url': 'https://example.com/kerala.zip',
+          'sha256': 'a' * 64,
+          'bytes': 1000,
         },
         {
           'id': 'tamil-nadu',
           'name': 'Tamil Nadu',
           'url': 'https://example.com/tn.zip',
+          'sha256': 'B' * 64,
         },
       ],
     });
     expect(catalog.map((entry) => entry.name), ['Kerala', 'Tamil Nadu']);
+    expect(catalog.first.bytes, 1000);
+    expect(catalog.last.bytes, isNull);
+    expect(catalog.last.sha256, 'b' * 64, reason: 'stored in lowercase');
     expect(
       () => OfflinePackListing.parseCatalog({
         'schema': 1,
         'packs': [
-          {'id': 'kerala', 'name': 'Kerala', 'url': 'http://example.com/a.zip'},
+          {
+            'id': 'kerala',
+            'name': 'Kerala',
+            'url': 'http://example.com/a.zip',
+            'sha256': 'a' * 64,
+          },
         ],
       }),
       throwsFormatException,
+    );
+  });
+
+  test('catalog entries need a valid checksum and size', () {
+    Object? catalogWith(void Function(Map<String, Object?> entry) change) {
+      final entry = <String, Object?>{
+        'id': 'kerala',
+        'name': 'Kerala',
+        'url': 'https://example.com/kerala.zip',
+        'sha256': 'c' * 64,
+      };
+      change(entry);
+      return {
+        'schema': 1,
+        'packs': [entry],
+      };
+    }
+
+    expect(OfflinePackListing.parseCatalog(catalogWith((_) {})), hasLength(1));
+    final rejected = <String, void Function(Map<String, Object?>)>{
+      'missing checksum': (entry) => entry.remove('sha256'),
+      'short checksum': (entry) => entry['sha256'] = 'c' * 63,
+      'non-hex checksum': (entry) => entry['sha256'] = 'z' * 64,
+      'numeric checksum': (entry) => entry['sha256'] = 12345,
+      'zero size': (entry) => entry['bytes'] = 0,
+      'negative size': (entry) => entry['bytes'] = -5,
+      'text size': (entry) => entry['bytes'] = '5',
+      'size above the archive limit': (entry) =>
+          entry['bytes'] = maxOfflinePackArchiveBytes + 1,
+    };
+    for (final MapEntry(:key, :value) in rejected.entries) {
+      expect(
+        () => OfflinePackListing.parseCatalog(catalogWith(value)),
+        throwsFormatException,
+        reason: key,
+      );
+    }
+  });
+
+  test('verifyArchive accepts only the exact listed file', () async {
+    final archive = await makeArchive();
+    final digest = sha256.convert(await archive.readAsBytes()).toString();
+    final length = await archive.length();
+    await store.verifyArchive(archive, sha256: digest, bytes: length);
+    await store.verifyArchive(archive, sha256: digest.toUpperCase());
+    expect(
+      store.verifyArchive(archive, sha256: '0' * 64),
+      throwsFormatException,
+    );
+    expect(
+      store.verifyArchive(archive, sha256: digest, bytes: length + 1),
+      throwsFormatException,
+    );
+  });
+
+  test('download rejects a malformed checksum before any request', () {
+    expect(
+      store.download(
+        Uri.parse('https://example.com/pack.zip'),
+        expectedSha256: 'not-a-checksum',
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test('redirects must stay on HTTPS', () {
+    final from = Uri.parse('https://github.com/o/r/releases/download/v1/k.zip');
+    expect(
+      OfflinePackStore.redirectTarget(
+        from,
+        'https://objects.githubusercontent.com/x.zip',
+      ).host,
+      'objects.githubusercontent.com',
+    );
+    expect(
+      OfflinePackStore.redirectTarget(from, '/other/k.zip').toString(),
+      'https://github.com/other/k.zip',
+    );
+    expect(
+      () => OfflinePackStore.redirectTarget(from, 'http://example.com/k.zip'),
+      throwsFormatException,
+    );
+    expect(
+      () => OfflinePackStore.redirectTarget(from, 'ftp://example.com/k.zip'),
+      throwsFormatException,
+    );
+    expect(
+      () => OfflinePackStore.redirectTarget(from, null),
+      throwsA(isA<HttpException>()),
+    );
+  });
+
+  test('nearest matches come first when a reference point is given', () async {
+    final pack = await store.installZip(await makeArchive());
+    final nearEdappally = await store.search(
+      [pack],
+      'metro',
+      near: const LatLng(10.025, 76.309),
+    );
+    expect(nearEdappally.first.name, 'Edappally Metro');
+    final nearPalarivattom = await store.search(
+      [pack],
+      'metro',
+      near: const LatLng(10.0, 76.304),
+    );
+    expect(nearPalarivattom.first.name, 'Palarivattom Metro');
+  });
+
+  test('without a reference point search stops at the limit', () async {
+    final pack = await store.installZip(await makeArchive());
+    final one = await store.search([pack], 'kochi', limit: 1);
+    expect(one.map((place) => place.name), ['Edappally Metro']);
+  });
+
+  test('a failed place read is not cached and can be retried', () async {
+    final pack = await store.installZip(await makeArchive());
+    final places = File('${pack.directory.path}/places.json');
+    final hidden = File('${pack.directory.path}/places.hidden');
+    await places.rename(hidden.path);
+    await expectLater(
+      store.search([pack], 'edappally'),
+      throwsA(anything),
+    );
+    await hidden.rename(places.path);
+    expect(await store.search([pack], 'edappally'), isNotEmpty);
+  });
+
+  test('reading a large place list does not freeze the UI isolate', () async {
+    const count = 200000;
+    final directory = Directory('${root.path}/packs/big-region')
+      ..createSync(recursive: true);
+    Directory('${directory.path}/tiles').createSync();
+    File('${directory.path}/pack.json').writeAsStringSync(
+      jsonEncode({
+        'schema': 1,
+        'id': 'big-region',
+        'name': 'Big region',
+        'bounds': {'south': 9.8, 'west': 76.2, 'north': 10.2, 'east': 76.5},
+        'minZoom': 10,
+        'maxZoom': 15,
+        'placeCount': count,
+      }),
+    );
+    File('${directory.path}/places.json').writeAsStringSync(
+      jsonEncode([
+        for (var i = 0; i < count; i++)
+          {
+            'id': 'n$i',
+            'name': 'Place number $i',
+            'address': 'Somewhere $i',
+            'latitude': 10.0 + (i % 1000) / 10000,
+            'longitude': 76.3 + (i % 700) / 10000,
+            'type': 'bus',
+          },
+      ]),
+    );
+    // What parsing this list on the UI isolate costs on this machine right now,
+    // so the check scales with a slow or busy machine instead of a fixed time.
+    final parseCost = Stopwatch()..start();
+    jsonDecode(File('${directory.path}/places.json').readAsStringSync());
+    parseCost.stop();
+    final limit = max(parseCost.elapsedMilliseconds * 0.4, 50);
+
+    // The longest gap between ticks of a 5 ms timer while a fresh store reads
+    // and searches the list.
+    Future<int> longestStall() async {
+      final fresh = OfflinePackStore(Directory('${root.path}/packs'));
+      final pack = (await fresh.installed()).single;
+      final clock = Stopwatch()..start();
+      var last = clock.elapsedMilliseconds;
+      var longest = 0;
+      final timer = Timer.periodic(const Duration(milliseconds: 5), (_) {
+        final now = clock.elapsedMilliseconds;
+        if (now - last > longest) longest = now - last;
+        last = now;
+      });
+      final results = await fresh.search([pack], 'place number 1999');
+      timer.cancel();
+      expect(results, isNotEmpty);
+      return longest;
+    }
+
+    // A busy machine can delay any one run, so take the best of a few. A read
+    // that parses on this isolate stalls it on every run.
+    var best = await longestStall();
+    for (var attempt = 1; attempt < 3 && best >= limit; attempt++) {
+      best = min(best, await longestStall());
+    }
+    // On a desktop VM the read stalls this isolate for about 27 ms in a
+    // background isolate and about 140 ms when it runs here.
+    expect(
+      best,
+      lessThan(limit),
+      reason: 'a full parse here costs ${parseCost.elapsedMilliseconds} ms',
     );
   });
 

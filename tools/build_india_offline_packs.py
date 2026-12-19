@@ -197,8 +197,11 @@ def write_catalog(base_url):
         path = BUILDS / f"{region_id}-20261027.zip"
         if not valid_pack(path, region_id):
             raise RuntimeError(f"Missing or invalid ZIP for {name}")
+        # The app refuses a download whose SHA-256 or size differs from these.
         listings.append({"id": region_id, "name": name,
-                         "url": f"{base_url.rstrip('/')}/{path.name}"})
+                         "url": f"{base_url.rstrip('/')}/{path.name}",
+                         "sha256": sha256(path),
+                         "bytes": path.stat().st_size})
     output = BUILDS / "catalog-to-publish.json"
     output.write_text(json.dumps({"schema": 1, "packs": listings}, indent=2) + "\n")
     print(f"Wrote {len(listings)} catalog entries to {output}", flush=True)

@@ -32,8 +32,10 @@ python3 tools/build_india_offline_packs.py catalog \
 The draft is saved as `offline-packs/builds/catalog-to-publish.json`. An individual entry looks like:
 
 ```json
-{"schema":1,"packs":[{"id":"kerala","name":"Kerala","url":"https://example.com/kerala-20261027.zip"}]}
+{"schema":1,"packs":[{"id":"kerala","name":"Kerala","url":"https://example.com/kerala-20261027.zip","sha256":"<64 hex characters>","bytes":123456789}]}
 ```
+
+`sha256` is required. The app refuses to list a catalog whose entries lack it, and it deletes any download whose SHA-256 (or `bytes`, when listed) does not match, before unpacking anything. The `catalog` command fills both values from the built ZIPs, so re-run it and republish `catalog.json` whenever a pack changes. Downloads and every redirect must use HTTPS. Links a user types in themselves have no checksum to compare, so they are only structure-checked.
 
 The example URL is a placeholder, not a working download. The catalog may contain all 36 regions. A user can install any combination; they do not need a single full-India ZIP. Update the packs and catalog as map data changes. Downloading a prepared pack does not call Google Maps APIs.
 

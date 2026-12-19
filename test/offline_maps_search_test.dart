@@ -12,11 +12,13 @@ class _CatalogController extends OfflinePacksController {
         id: 'goa',
         name: 'Goa',
         url: Uri.parse('https://example.com/goa.zip'),
+        sha256: 'a' * 64,
       ),
       OfflinePackListing(
         id: 'kerala',
         name: 'Kerala',
         url: Uri.parse('https://example.com/kerala.zip'),
+        sha256: 'b' * 64,
       ),
     ];
   }
