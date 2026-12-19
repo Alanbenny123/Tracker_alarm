@@ -1,6 +1,6 @@
-# Destination Alarm: user guide
+# All in One Destination Alarm: user guide
 
-Destination Alarm rings when your phone reaches a chosen distance from a destination. You can set several alarms for the same place or for different places. The alarm monitors saved coordinates, so you do not need to keep the map open while travelling.
+All in One Destination Alarm rings when your phone reaches a chosen distance from a destination. You can set several alarms for the same place or for different places. The alarm monitors saved coordinates, so you do not need to keep the map open while travelling.
 
 ## First alarm: step by step
 
@@ -39,7 +39,7 @@ Stop results are reused for ten minutes across picker visits. If refreshing fail
 
 ## Share a place from Google Maps
 
-In Google Maps, open a place, tap **Share**, and choose **Destination Alarm**. Wait for the loading screen (up to 12 seconds), or tap Cancel. If the link contains coordinates, review the destination in setup. Otherwise, the app searches the full resolved place name and address. Select the correct result, check its pin, name, address, and coordinates, then tap **Confirm destination**. A general area result is not automatically selected as a business. If no suitable result is found, refine the address or tap the correct map point.
+In Google Maps, open a place, tap **Share**, and choose **All in One Destination Alarm**. Wait for the loading screen (up to 12 seconds), or tap Cancel. If the link contains coordinates, review the destination in setup. Otherwise, the app searches the full resolved place name and address. Select the correct result, check its pin, name, address, and coordinates, then tap **Confirm destination**. A general area result is not automatically selected as a business. If no suitable result is found, refine the address or tap the correct map point.
 
 If you share another place before the first link finishes opening, the newer share takes priority.
 
@@ -61,6 +61,12 @@ Changes made from notifications update the open app through native status events
 
 When an alarm rings, use the app or its notification to handle it. **Snooze** pauses the sound for the offered interval; **End trip** or **Stop alarm** ends that alarm. Other active alarms remain in place.
 
+## Offline maps
+
+Open **Offline maps** from Home or Settings to download a prepared OpenStreetMap pack for a region. A pack contains map tiles and searchable places and stops, so that region can be browsed and searched without internet. Packs can be large, so download them over Wi-Fi. The app compares each download with the checksum in the region list and deletes it if it does not match. You can also add a pack from an HTTPS link; the app cannot check a link you type yourself, so use only a source you trust. Delete a region from the same screen to free space.
+
+Offline maps are optional and are not imported from Google Maps. An alarm never needs them: once it starts, GPS monitoring works with no map or internet.
+
 ## Locked phone and offline use
 
 After restarting the phone, check the app's notification. If it says an alert needs attention, open the app to resume that pending alert. The active screen shows whether the background service is running, whether GPS fixes are fresh, and whether the geofence backup is registered.
@@ -75,7 +81,7 @@ To reduce false alerts, the background tracker waits for a GPS fix with usable c
 
 Setup warns when the last GPS fix's accuracy is wider than your chosen alert radius. In that case, consider a larger radius if you need an earlier warning.
 
-After the destination is selected and the alarm starts, monitoring the saved coordinates does **not** require internet. The Google 2D map, stop searches, place searches, and shortened Google Maps links do require internet. The app does not include an offline basemap. The active screen shows straight-line distance while the online map is hidden. If the map cannot load, reconnect; alarms continue monitoring without it.
+After the destination is selected and the alarm starts, monitoring the saved coordinates does **not** require internet. The Google 2D map, Google stop and place searches, and shortened Google Maps links do require internet. Regions you have downloaded under **Offline maps** work without it. The active screen shows straight-line distance while the online map is hidden. If the map cannot load, reconnect; alarms continue monitoring without it.
 
 The ringing screen and selection sheets can be scrolled. With a small screen or large text, scroll to reach **Stop this alert**, **Snooze**, the remaining choices, or **Save**.
 

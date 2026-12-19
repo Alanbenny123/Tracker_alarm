@@ -22,9 +22,25 @@ class Place {
   final bool coordinatesAvailable;
   bool requiresReselectionAt(DateTime now) =>
       !sourceTracked || !coordinatesAvailable || expiredAt(now);
-  bool expiredAt(DateTime now) =>
-      googleFetchedAt != null &&
-      !now.isBefore(googleFetchedAt!.add(const Duration(days: 30)));
+  /// How long Google-sourced coordinates may be kept before they must be
+  /// chosen again.
+  static const sourceLifetime = Duration(days: 30);
+
+  /// When the coordinates expire; null for a place that never does.
+  DateTime? get expiresAt => googleFetchedAt?.add(sourceLifetime);
+
+  bool expiredAt(DateTime now) {
+    final end = expiresAt;
+    return end != null && !now.isBefore(end);
+  }
+
+  /// Time left before the coordinates expire, or null when they never do or
+  /// already have.
+  Duration? timeLeftAt(DateTime now) {
+    final end = expiresAt;
+    if (end == null || !now.isBefore(end)) return null;
+    return end.difference(now);
+  }
   final String name;
   final String address;
   final double latitude;

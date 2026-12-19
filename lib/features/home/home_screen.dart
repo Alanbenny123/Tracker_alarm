@@ -628,6 +628,20 @@ class _ActiveAlarmsTab extends ConsumerWidget {
   }
 }
 
+/// How soon before a Google destination expires the Alarms list starts saying so.
+const _expiryWarningWindow = Duration(days: 7);
+
+/// A heads-up when a Google destination is about to expire, else null. When it
+/// does, the alarm is cancelled and its coordinates are removed.
+@visibleForTesting
+String? destinationExpiryNotice(Place place, DateTime now) {
+  final left = place.timeLeftAt(now);
+  if (left == null || left > _expiryWarningWindow) return null;
+  final days = (left.inHours / 24).ceil();
+  final when = days <= 1 ? 'expires within a day' : 'expires in $days days';
+  return 'Google destination $when. Edit the alarm and choose it again to keep it.';
+}
+
 class _ActiveAlarmCard extends ConsumerWidget {
   const _ActiveAlarmCard({required this.entry});
   final AlarmProgress entry;
@@ -638,6 +652,10 @@ class _ActiveAlarmCard extends ConsumerWidget {
         entry.status != 'paused' &&
         entry.status != 'triggered' &&
         entry.monitoringHealthy == false;
+    // A paused alarm expires too, but one that is ringing has more urgent news.
+    final expiryNotice = entry.status == 'triggered'
+        ? null
+        : destinationExpiryNotice(entry.alarm.place, DateTime.now());
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: DashboardPanel(
@@ -656,7 +674,9 @@ class _ActiveAlarmCard extends ConsumerWidget {
                 : Icons.notifications_active,
           ),
           title: Text(entry.alarm.displayName),
-          isThreeLine: needsAttention && entry.monitoringMessage != null,
+          isThreeLine:
+              (needsAttention && entry.monitoringMessage != null) ||
+              expiryNotice != null,
           subtitle: Text(
             '${formatDistance(entry.alarm.radius)} · '
             '${entry.alarm.alertAt == null ? 'Distance only' : '${MaterialLocalizations.of(context).formatMediumDate(entry.alarm.alertAt!)} '
@@ -673,8 +693,9 @@ class _ActiveAlarmCard extends ConsumerWidget {
                 : entry.alarm.repeatDays != 0 && !entry.distanceReady
                 ? 'Scheduled'
                 : 'Monitoring'}'
-            '${needsAttention && entry.monitoringMessage != null ? '\n${entry.monitoringMessage}' : ''}',
-            maxLines: needsAttention ? 3 : 2,
+            '${needsAttention && entry.monitoringMessage != null ? '\n${entry.monitoringMessage}' : ''}'
+            '${expiryNotice == null ? '' : '\n$expiryNotice'}',
+            maxLines: (needsAttention ? 3 : 2) + (expiryNotice == null ? 0 : 2),
             overflow: TextOverflow.ellipsis,
           ),
           trailing: AlarmActions(entry: entry),

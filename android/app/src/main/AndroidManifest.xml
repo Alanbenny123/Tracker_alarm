@@ -31,7 +31,8 @@
         <receiver android:name=".GeofenceReceiver" android:exported="false" />
         <receiver android:name=".AlarmActionReceiver" android:exported="false" />
         <receiver android:name=".MultiAlarmReceiver" android:exported="false" />
-        <receiver android:name=".AlarmRestoreReceiver" android:exported="true">
+        <!-- Only Android itself sends these actions. System broadcasts still reach a private receiver. -->
+        <receiver android:name=".AlarmRestoreReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

@@ -122,7 +122,8 @@ class GuideScreen extends StatelessWidget {
           title: 'What works offline',
           points: [
             'After you have selected a destination and started an alarm, GPS checks the saved coordinates without map tiles or internet.',
-            'Map tiles, bus/metro/railway stop searches, and many place searches need internet. A Google Maps short link also needs internet to resolve.',
+            'Google map tiles, bus/metro/railway stop searches, and many place searches need internet. A Google Maps short link also needs internet to resolve.',
+            'Regions you download under Offline maps give you map tiles and searchable places and stops without internet. Download them while online; each one is checked against the region list before it is installed.',
             'The online map is hidden on the active alarm screen by default. You can still see the remaining distance there while offline.',
           ],
         ),

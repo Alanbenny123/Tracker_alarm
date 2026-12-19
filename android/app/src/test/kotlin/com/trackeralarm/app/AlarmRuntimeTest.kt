@@ -8,6 +8,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.media.AudioManager
 import android.content.pm.ApplicationInfo
+import android.content.pm.ComponentInfo
+import android.content.pm.PackageManager
 import android.provider.Settings
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
@@ -780,6 +782,28 @@ class AlarmRuntimeTest {
         assertFalse(TestAlarmService.isRinging())
         assertEquals(MultiAlarmRuntime.ALARM_ID, shadowOf(tracking.get()).lastForegroundNotificationId)
         tracking.destroy(); test.destroy()
+    }
+
+    @Test fun onlyTheLauncherIsExportedYetSystemBroadcastsStillReachTheRestoreReceiver() {
+        val pm = app.packageManager
+        val info = pm.getPackageInfo(app.packageName, PackageManager.GET_ACTIVITIES or
+            PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES)
+        val ours = mutableListOf<ComponentInfo>().apply {
+            addAll(info.activities.orEmpty())
+            addAll(info.receivers.orEmpty())
+            addAll(info.services.orEmpty())
+        }.filter { it.name.startsWith("com.trackeralarm.app.") }
+        assertTrue(ours.isNotEmpty())
+        // The launcher and Android's share sheet are the only legitimate outside entrances.
+        assertEquals(listOf("com.trackeralarm.app.MainActivity"),
+            ours.filter { it.exported }.map { it.name })
+        // The system sends these as itself, which Android allows into private receivers.
+        listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED).forEach { action ->
+            val receivers = pm.queryBroadcastReceivers(Intent(action).setPackage(app.packageName), 0)
+            assertTrue(action, receivers.any { it.activityInfo.name == AlarmRestoreReceiver::class.java.name })
+        }
     }
 
     @Test fun lockScreenActivityHasNoAppNavigationAndRejectsMissingAlarm() {
