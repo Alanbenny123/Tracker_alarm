@@ -63,7 +63,7 @@ When an alarm rings, use the app or its notification to handle it. **Snooze** pa
 
 ## Offline maps
 
-Open **Offline maps** from Home or Settings to download a prepared OpenStreetMap pack for a region. A pack contains map tiles and searchable places and stops, so that region can be browsed and searched without internet. Packs can be large, so download them over Wi-Fi. The app compares each download with the checksum in the region list and deletes it if it does not match. You can also add a pack from an HTTPS link; the app cannot check a link you type yourself, so use only a source you trust. Delete a region from the same screen to free space.
+Open **Offline maps** from Home or Settings to download a prepared OpenStreetMap pack for a region. Tap a region and confirm; a banner at the top of the screen then shows the download's progress, and any error, however far you have scrolled. A pack contains map tiles and searchable places and stops, so that region can be browsed and searched without internet. Packs can be large, so download them over Wi-Fi. The app compares each download with the checksum in the region list and deletes it if it does not match. You can also add a pack from an HTTPS link; the app cannot check a link you type yourself, so use only a source you trust. Delete a region from the same screen to free space.
 
 Offline maps are optional and are not imported from Google Maps. An alarm never needs them: once it starts, GPS monitoring works with no map or internet.
 

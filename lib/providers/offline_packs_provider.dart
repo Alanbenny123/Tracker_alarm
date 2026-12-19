@@ -22,6 +22,12 @@ class OfflinePacksController extends ChangeNotifier {
   bool loadingCatalog = false;
   String? catalogError;
   bool downloading = false;
+
+  /// True once a download has fully arrived and is being checked and unpacked.
+  bool installing = false;
+
+  /// What is being downloaded, for the progress banner. Null for a typed link.
+  String? downloadName;
   int receivedBytes = 0;
   int? totalBytes;
   String? error;
@@ -70,13 +76,23 @@ class OfflinePacksController extends ChangeNotifier {
 
   /// Pass a catalog listing's [sha256] and [bytes] to have the archive checked
   /// against them. A link typed in by the user has neither and is not verified.
-  Future<void> download(Uri url, {String? sha256, int? bytes}) async {
+  /// [name] is only what the progress banner calls the download.
+  Future<void> download(
+    Uri url, {
+    String? sha256,
+    int? bytes,
+    String? name,
+  }) async {
     if (downloading) return;
     await load();
     if (_store == null) throw StateError(error ?? 'Offline maps unavailable');
     downloading = true;
+    installing = false;
+    downloadName = name;
     receivedBytes = 0;
-    totalBytes = null;
+    // A listed size gives the bar something to fill even before the server
+    // says how large the file is.
+    totalBytes = bytes;
     error = null;
     notifyListeners();
     try {
@@ -86,7 +102,11 @@ class OfflinePacksController extends ChangeNotifier {
         expectedBytes: bytes,
         onProgress: (received, total) {
           receivedBytes = received;
-          totalBytes = total;
+          totalBytes = total ?? bytes;
+          notifyListeners();
+        },
+        onInstalling: () {
+          installing = true;
           notifyListeners();
         },
       );
@@ -96,6 +116,7 @@ class OfflinePacksController extends ChangeNotifier {
       rethrow;
     } finally {
       downloading = false;
+      installing = false;
       notifyListeners();
     }
   }

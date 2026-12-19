@@ -389,6 +389,7 @@ class OfflinePackStore {
     String? expectedSha256,
     int? expectedBytes,
     void Function(int received, int? total)? onProgress,
+    void Function()? onInstalling,
   }) async {
     if (url.scheme != 'https') {
       throw const FormatException('Offline pack links must use HTTPS');
@@ -431,6 +432,9 @@ class OfflinePackStore {
       } finally {
         await sink.close();
       }
+      // Everything has arrived. Checking and unpacking it still takes a while,
+      // so let the caller say so instead of showing a bar stuck at 100%.
+      onInstalling?.call();
       if (expectedSha256 != null) {
         await verifyArchive(temp, sha256: expectedSha256, bytes: expectedBytes);
       }
