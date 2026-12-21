@@ -291,6 +291,90 @@ void main() {
     );
   });
 
+  group('copying a download to disk', () {
+    late File target;
+    late IOSink sink;
+
+    setUp(() {
+      target = File('${root.path}/body.bin');
+      sink = target.openWrite();
+    });
+
+    Stream<List<int>> chunks(int count, {void Function(int)? onSent}) async* {
+      for (var i = 0; i < count; i++) {
+        onSent?.call(i);
+        yield List.filled(10, i);
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    test('writes every chunk and reports progress', () async {
+      final progress = <(int, int?)>[];
+      await OfflinePackStore.copyBody(
+        chunks(3),
+        sink,
+        maxBytes: 100,
+        total: 30,
+        onProgress: (received, total) => progress.add((received, total)),
+      );
+      await sink.close();
+      expect(await target.length(), 30);
+      expect(progress, [(10, 30), (20, 30), (30, 30)]);
+    });
+
+    test(
+      'stops at the next chunk after a cancel and keeps nothing after it',
+      () async {
+        var cancelled = false;
+        var sent = 0;
+        final future = OfflinePackStore.copyBody(
+          chunks(50, onSent: (i) => sent = i + 1),
+          sink,
+          maxBytes: 1000,
+          isCancelled: () => cancelled,
+          onProgress: (received, _) {
+            if (received >= 20) cancelled = true;
+          },
+        );
+        await expectLater(future, throwsA(isA<OfflineDownloadCancelled>()));
+        await sink.close();
+        expect(
+          await target.length(),
+          20,
+          reason: 'nothing written after the cancel',
+        );
+        expect(sent, lessThan(10), reason: 'the body was not read to the end');
+      },
+    );
+
+    test('a cancel before the first chunk writes nothing', () async {
+      await expectLater(
+        OfflinePackStore.copyBody(
+          chunks(3),
+          sink,
+          maxBytes: 100,
+          isCancelled: () => true,
+        ),
+        throwsA(isA<OfflineDownloadCancelled>()),
+      );
+      await sink.close();
+      expect(await target.length(), 0);
+    });
+
+    test('refuses a body larger than the limit', () async {
+      await expectLater(
+        OfflinePackStore.copyBody(chunks(5), sink, maxBytes: 25),
+        throwsFormatException,
+      );
+      await sink.close();
+      expect(
+        await target.length(),
+        20,
+        reason: 'the oversized chunk is not written',
+      );
+    });
+  });
+
   test('redirects must stay on HTTPS', () {
     final from = Uri.parse('https://github.com/o/r/releases/download/v1/k.zip');
     expect(
@@ -345,10 +429,7 @@ void main() {
     final places = File('${pack.directory.path}/places.json');
     final hidden = File('${pack.directory.path}/places.hidden');
     await places.rename(hidden.path);
-    await expectLater(
-      store.search([pack], 'edappally'),
-      throwsA(anything),
-    );
+    await expectLater(store.search([pack], 'edappally'), throwsA(anything));
     await hidden.rename(places.path);
     expect(await store.search([pack], 'edappally'), isNotEmpty);
   });

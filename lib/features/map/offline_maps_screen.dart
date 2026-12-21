@@ -16,6 +16,10 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
   final link = TextEditingController();
   final regionSearch = TextEditingController();
 
+  /// Whether the region list is in "pick several" mode, and which are picked.
+  bool selecting = false;
+  final selected = <String>{};
+
   @override
   void initState() {
     super.initState();
@@ -44,7 +48,7 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
 
   Future<void> _install(Uri uri, {OfflinePackListing? listing}) async {
     try {
-      await ref
+      final summary = await ref
           .read(offlinePacksProvider)
           .download(
             uri,
@@ -53,13 +57,99 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
             name: listing?.name,
           );
       if (!mounted) return;
-      link.clear();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Offline map installed.')));
+      if (summary.installed.isNotEmpty) link.clear();
+      _report(summary, total: 1);
     } catch (_) {
       // The controller shows the specific download/validation error.
     }
+  }
+
+  /// Tells the user how a run ended. Failures are explained in the banner at
+  /// the top, so this only covers what the banner does not.
+  void _report(OfflineDownloadSummary summary, {required int total}) {
+    final installed = summary.installed.length;
+    final String? message;
+    if (summary.cancelled) {
+      message = installed == 0
+          ? 'Download cancelled.'
+          : 'Download cancelled. $installed of $total installed.';
+    } else if (summary.allInstalled) {
+      message = total == 1
+          ? 'Offline map installed.'
+          : 'Installed all $total regions.';
+    } else if (installed > 0) {
+      message = 'Installed $installed of $total. See the top of the screen.';
+    } else {
+      message = null;
+    }
+    if (message == null) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _toggleSelecting() {
+    setState(() {
+      selecting = !selecting;
+      selected.clear();
+    });
+  }
+
+  void _toggle(String id) {
+    setState(() {
+      if (!selected.remove(id)) selected.add(id);
+    });
+  }
+
+  /// The picked regions, in the order the catalog lists them.
+  List<OfflinePackListing> _chosen(OfflinePacksController controller) => [
+    for (final listing in controller.catalog)
+      if (selected.contains(listing.id)) listing,
+  ];
+
+  Future<void> _confirmAndInstallSelected() async {
+    final controller = ref.read(offlinePacksProvider);
+    final chosen = _chosen(controller);
+    if (chosen.isEmpty || controller.downloading) return;
+    final replacing = chosen
+        .where((listing) => controller.packs.any((p) => p.id == listing.id))
+        .length;
+    final sizes = chosen.map((listing) => listing.bytes).toList();
+    final total = sizes.every((size) => size != null)
+        ? sizes.fold<int>(0, (sum, size) => sum + size!)
+        : null;
+    final count = chosen.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Download $count regions?'),
+        content: SingleChildScrollView(
+          child: Text(
+            '${_nameList(chosen.map((listing) => listing.name))}'
+            '${total == null ? '' : ' (about ${_formatSize(total)} in all)'}.\n\n'
+            '${replacing == 0 ? '' : '$replacing of them replace${replacing == 1 ? 's' : ''} a copy you already have, only after the new one passes its checks.\n\n'}'
+            'They download one at a time. Packs can be large, so use Wi-Fi if you can, and keep the app open until they finish. You can cancel any time.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Download'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      selecting = false;
+      selected.clear();
+    });
+    final summary = await controller.downloadAll(chosen);
+    if (!mounted) return;
+    _report(summary, total: count);
   }
 
   /// A region can be hundreds of megabytes, so a tap alone never starts one.
@@ -135,8 +225,35 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
     final available = controller.catalog
         .where((listing) => matchesRegion(listing.name, listing.id))
         .toList();
+    final picked = _chosen(controller);
+    final pickedSizes = picked.map((listing) => listing.bytes).toList();
+    final pickedTotal =
+        pickedSizes.isNotEmpty && pickedSizes.every((b) => b != null)
+        ? pickedSizes.fold<int>(0, (sum, size) => sum + size!)
+        : null;
     return Scaffold(
       appBar: AppBar(title: const Text('Offline maps')),
+      bottomNavigationBar:
+          selecting && picked.isNotEmpty && !controller.downloading
+          ? Material(
+              elevation: 8,
+              color: Theme.of(context).colorScheme.surfaceContainer,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: FilledButton.icon(
+                    onPressed: _confirmAndInstallSelected,
+                    icon: const Icon(Icons.download_outlined),
+                    label: Text(
+                      'Download ${picked.length} '
+                      '${picked.length == 1 ? 'region' : 'regions'}'
+                      '${pickedTotal == null ? '' : ' (about ${_formatSize(pickedTotal)})'}',
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : null,
       body: Column(
         children: [
           // Above the scrolling list, so a download or failure is seen wherever
@@ -208,6 +325,13 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
+                    if (controller.catalog.isNotEmpty)
+                      TextButton(
+                        onPressed: controller.downloading
+                            ? null
+                            : _toggleSelecting,
+                        child: Text(selecting ? 'Done' : 'Select several'),
+                      ),
                     IconButton(
                       tooltip: 'Refresh region list',
                       onPressed: controller.loadingCatalog
@@ -217,6 +341,23 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
                     ),
                   ],
                 ),
+                if (selecting && available.isNotEmpty)
+                  Row(
+                    children: [
+                      TextButton(
+                        onPressed: () => setState(
+                          () => selected.addAll(available.map((l) => l.id)),
+                        ),
+                        child: const Text('Select all'),
+                      ),
+                      TextButton(
+                        onPressed: selected.isEmpty
+                            ? null
+                            : () => setState(selected.clear),
+                        child: const Text('Clear'),
+                      ),
+                    ],
+                  ),
                 if (controller.loadingCatalog) const LinearProgressIndicator(),
                 if (controller.catalogError case final message?)
                   Text(
@@ -240,24 +381,36 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
                     child: Text('No available regions match your search.'),
                   ),
                 for (final listing in available)
-                  ListTile(
-                    leading: const Icon(Icons.map_outlined),
-                    title: Text(listing.name),
-                    subtitle: Text(
-                      controller.packs.any((pack) => pack.id == listing.id)
-                          ? 'Installed · tap to update'
-                          : 'Download for offline use',
-                    ),
-                    trailing: const Icon(Icons.download_outlined),
-                    onTap: controller.downloading
-                        ? null
-                        : () => _confirmAndInstall(
-                            listing,
-                            installed: controller.packs.any(
-                              (pack) => pack.id == listing.id,
+                  if (selecting)
+                    CheckboxListTile(
+                      value: selected.contains(listing.id),
+                      onChanged: (_) => _toggle(listing.id),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: Text(listing.name),
+                      subtitle: Text(
+                        '${controller.packs.any((pack) => pack.id == listing.id) ? 'Installed · will be updated' : 'Not downloaded'}'
+                        '${listing.bytes == null ? '' : ' · ${_formatSize(listing.bytes!)}'}',
+                      ),
+                    )
+                  else
+                    ListTile(
+                      leading: const Icon(Icons.map_outlined),
+                      title: Text(listing.name),
+                      subtitle: Text(
+                        controller.packs.any((pack) => pack.id == listing.id)
+                            ? 'Installed · tap to update'
+                            : 'Download for offline use',
+                      ),
+                      trailing: const Icon(Icons.download_outlined),
+                      onTap: controller.downloading
+                          ? null
+                          : () => _confirmAndInstall(
+                              listing,
+                              installed: controller.packs.any(
+                                (pack) => pack.id == listing.id,
+                              ),
                             ),
-                          ),
-                  ),
+                    ),
                 const SizedBox(height: 24),
                 Text(
                   'Add from a link',
@@ -327,6 +480,18 @@ class _TransferBanner extends StatelessWidget {
           : (received / total).clamp(0.0, 1.0);
       final name = controller.downloadName ?? 'offline map';
       final style = TextStyle(color: scheme.onPrimaryContainer);
+      // "2 of 5" only when several regions are queued.
+      final place = controller.queueLength > 1
+          ? ' (${controller.queuePosition} of ${controller.queueLength})'
+          : '';
+      // A region that is already being unpacked cannot be stopped halfway, so
+      // from then on the button only skips what is still queued.
+      final lastOne = controller.queuePosition >= controller.queueLength;
+      final String? cancelLabel = controller.cancelRequested
+          ? null
+          : installing
+          ? (lastOne ? null : 'Stop after this one')
+          : 'Cancel';
       return Material(
         color: scheme.primaryContainer,
         child: Padding(
@@ -335,14 +500,32 @@ class _TransferBanner extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // Announced once by screen readers when the download starts.
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  installing
-                      ? 'Checking and installing $name…'
-                      : 'Downloading $name…',
-                  style: title?.copyWith(color: scheme.onPrimaryContainer),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        controller.cancelRequested
+                            ? 'Cancelling…'
+                            : installing
+                            ? 'Checking and installing $name$place…'
+                            : 'Downloading $name$place…',
+                        style: title?.copyWith(
+                          color: scheme.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (cancelLabel != null)
+                    TextButton(
+                      onPressed: controller.cancelDownload,
+                      style: TextButton.styleFrom(
+                        foregroundColor: scheme.onPrimaryContainer,
+                      ),
+                      child: Text(cancelLabel),
+                    ),
+                ],
               ),
               const SizedBox(height: 8),
               LinearProgressIndicator(
@@ -388,6 +571,17 @@ class _TransferBanner extends StatelessWidget {
       ),
     );
   }
+}
+
+/// "Kerala", "Kerala and Goa", "Kerala, Goa and Assam", or the first five and
+/// a count when the list is long.
+String _nameList(Iterable<String> names) {
+  final all = names.toList();
+  if (all.length == 1) return all.single;
+  if (all.length > 5) {
+    return '${all.take(5).join(', ')} and ${all.length - 5} more';
+  }
+  return '${all.take(all.length - 1).join(', ')} and ${all.last}';
 }
 
 String _formatSize(int bytes) {

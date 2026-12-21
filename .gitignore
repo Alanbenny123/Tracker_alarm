@@ -62,6 +62,10 @@ unlinked_spec.ds
 **/android/**/GeneratedPluginRegistrant.java
 **/android/key.properties
 *.jks
+# Kotlin compiler session files (one was committed by mistake before) and
+# native build caches.
+.kotlin/
+.cxx/
 
 # iOS/XCode related
 **/ios/**/*.mode1v3
@@ -132,6 +136,8 @@ app.*.symbols
 /.aws/
 /.codex/
 /.agents/
+# Personal Claude Code permissions for this machine.
+.claude/settings.local.json
 
 # Local secrets and release signing material
 .env

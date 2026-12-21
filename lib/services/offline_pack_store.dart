@@ -15,6 +15,15 @@ import '../models/travel_mode.dart';
 const defaultOfflinePackCatalogUrl =
     'https://raw.githubusercontent.com/Alanbenny123/offline_maps/main/offline-packs/catalog.json';
 
+/// Thrown by [OfflinePackStore.download] when the caller stopped it. The
+/// partly downloaded file is deleted and nothing is installed or replaced.
+class OfflineDownloadCancelled implements Exception {
+  const OfflineDownloadCancelled();
+
+  @override
+  String toString() => 'Download cancelled';
+}
+
 /// Largest pack archive the app will download or install.
 const maxOfflinePackArchiveBytes = 750 * 1024 * 1024;
 
@@ -390,6 +399,7 @@ class OfflinePackStore {
     int? expectedBytes,
     void Function(int received, int? total)? onProgress,
     void Function()? onInstalling,
+    bool Function()? isCancelled,
   }) async {
     if (url.scheme != 'https') {
       throw const FormatException('Offline pack links must use HTTPS');
@@ -417,18 +427,16 @@ class OfflinePackStore {
         throw const FormatException('Offline pack is too large');
       }
       final sink = temp.openWrite();
-      var received = 0;
       try {
         // A stalled connection must fail, not hang the download forever.
-        await for (final chunk in response.timeout(_idleTimeout)) {
-          received += chunk.length;
-          if (received > maxArchiveBytes) {
-            throw const FormatException('Offline pack is too large');
-          }
-          sink.add(chunk);
-          onProgress?.call(received, total);
-        }
-        await sink.flush();
+        await copyBody(
+          response.timeout(_idleTimeout),
+          sink,
+          maxBytes: maxArchiveBytes,
+          total: total,
+          isCancelled: isCancelled,
+          onProgress: onProgress,
+        );
       } finally {
         await sink.close();
       }
@@ -443,6 +451,34 @@ class OfflinePackStore {
       client.close(force: true);
       if (await temp.exists()) await temp.delete();
     }
+  }
+
+  /// Writes a response body to [sink], refusing more than [maxBytes] and
+  /// stopping at the next chunk once [isCancelled] says so. The caller closes
+  /// the sink.
+  @visibleForTesting
+  static Future<void> copyBody(
+    Stream<List<int>> body,
+    IOSink sink, {
+    required int maxBytes,
+    int? total,
+    bool Function()? isCancelled,
+    void Function(int received, int? total)? onProgress,
+  }) async {
+    var received = 0;
+    await for (final chunk in body) {
+      // Checked on every chunk, so a cancel takes effect almost at once.
+      if (isCancelled?.call() ?? false) {
+        throw const OfflineDownloadCancelled();
+      }
+      received += chunk.length;
+      if (received > maxBytes) {
+        throw const FormatException('Offline pack is too large');
+      }
+      sink.add(chunk);
+      onProgress?.call(received, total);
+    }
+    await sink.flush();
   }
 
   /// Throws unless [archive] is exactly the file a catalog entry described.

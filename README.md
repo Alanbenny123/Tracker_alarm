@@ -18,7 +18,7 @@ The app uses Google Maps SDK for Android for the standard 2D map and Places SDK 
 
 ## Offline maps
 
-**Offline maps** (on Home and in Settings) downloads prepared OpenStreetMap region packs: map tiles plus searchable places and stops. Packs are not bundled in the app. The region list comes from a catalog on GitHub, and every listed pack must match the SHA-256 checksum in that catalog, or it is deleted before anything is unpacked. Redirects must stay on HTTPS. A pack link that a user types in has no checksum to compare, so it is only structure-checked. Searching an installed region uses only files on the device. See [Offline maps](docs/offline-packs.md) for building and publishing packs.
+**Offline maps** (on Home and in Settings) downloads prepared OpenStreetMap region packs: map tiles plus searchable places and stops. Packs are not bundled in the app. The region list comes from a catalog on GitHub, and every listed pack must match the SHA-256 checksum in that catalog, or it is deleted before anything is unpacked. Redirects must stay on HTTPS. A pack link that a user types in has no checksum to compare, so it is only structure-checked. Several regions can be picked and downloaded in one go; they run one at a time and can be cancelled. Searching an installed region uses only files on the device. See [Offline maps](docs/offline-packs.md) for building and publishing packs.
 
 ## How background alerts work
 
