@@ -58,7 +58,7 @@ void main() {
               _ShareRequest(
                 _ShareResponse(
                   location:
-                      'https://www.google.com/maps/place/Hello+pets,+Mamangalam,+Edappally/data=!1sabc',
+                      'https://www.google.com/maps/place/Example+Shop,+Sampleward,+Edappally/data=!1sabc',
                 ),
               ),
             );
@@ -71,10 +71,10 @@ void main() {
         },
       );
       expect(
-        await lookup.parse('Hello pets\nhttps://maps.app.goo.gl/place'),
+        await lookup.parse('Example Shop\nhttps://maps.app.goo.gl/place'),
         isNull,
       );
-      expect(lookup.resolvedQuery, 'Hello pets, Mamangalam, Edappally');
+      expect(lookup.resolvedQuery, 'Example Shop, Sampleward, Edappally');
       expect(normal.closed, isTrue);
       expect(fallback.closed, isTrue);
     },
@@ -97,7 +97,7 @@ void main() {
           return pendingClient.future;
         },
       );
-      final pending = lookup.parse('Hello pets\nhttps://maps.app.goo.gl/place');
+      final pending = lookup.parse('Example Shop\nhttps://maps.app.goo.gl/place');
       await started.future;
       lookup.cancel();
       expect(await pending, isNull);
@@ -123,7 +123,7 @@ void main() {
             (_, _) => Future.error(const SocketException('Offline')),
       );
       await expectLater(
-        lookup.parse('Hello pets\nhttps://maps.app.goo.gl/place'),
+        lookup.parse('Example Shop\nhttps://maps.app.goo.gl/place'),
         throwsA(isA<SharedLocationException>()),
       );
       expect(lookup.resolvedQuery, isNull);
@@ -223,42 +223,42 @@ void main() {
   });
 
   test(
-    'the reported Kalady church short link retains its full geocoding query',
+    'the reported Samplepura church short link retains its full geocoding query',
     () async {
       final response = _ShareResponse(
         location:
-            "https://www.google.com/maps/place/St.+George's+Syro-Malabar+Church,+Kalady/data=!4m2!3m1!1s0x3b0807e8a6e81da3:0x2f50285efa39c651!18m1!1e1",
+            "https://www.google.com/maps/place/Example+Church,+Samplepura/data=!4m2!3m1!1s0x1111111111111111:0x2222222222222222!18m1!1e1",
       );
       final client = _ShareClient()..request.complete(_ShareRequest(response));
       final lookup = SharedLocationService(clientFactory: () => client);
       expect(
-        await lookup.parse('https://maps.app.goo.gl/wn1hjHyCztTvCcSZ6'),
+        await lookup.parse('https://maps.app.goo.gl/FakeLinkIdBBBBBBB2'),
         isNull,
       );
-      expect(lookup.resolvedQuery, "St. George's Syro-Malabar Church, Kalady");
+      expect(lookup.resolvedQuery, "Example Church, Samplepura");
     },
   );
 
   test(
-    'the reported Hello pets link searches its full address instead of the generic Android title',
+    'the reported Example Shop link searches its full address instead of the generic Android title',
     () async {
       const address =
-          'Hello+pets,+Mamangalam,+Edappally,+Ernakulam,+Keralam+682025';
+          'Example+Shop,+Sampleward,+Edappally,+Ernakulam,+Keralam+600001';
       final response = _ShareResponse(
         location:
-            'https://www.google.com/maps/place/$address/data=!4m2!3m1!1s0x3b080db2a0e034ab:0x5fd3c727041dbccf!18m1!1e1?g_st=aw',
+            'https://www.google.com/maps/place/$address/data=!4m2!3m1!1s0x3333333333333333:0x4444444444444444!18m1!1e1?g_st=aw',
       );
       final client = _ShareClient()..request.complete(_ShareRequest(response));
       final lookup = SharedLocationService(clientFactory: () => client);
       const text =
-          'Hello pets\nhttps://maps.app.goo.gl/fwc4aVUmk4fWWyfy5?g_st=aw';
+          'Example Shop\nhttps://maps.app.goo.gl/FakeLinkIdAAAAAAA1?g_st=aw';
       expect(
         await lookup.parse(text),
         isNull,
       ); // No target coordinates to guess.
       expect(
         lookup.fallbackQuery(text),
-        'Hello pets, Mamangalam, Edappally, Ernakulam, Keralam 682025',
+        'Example Shop, Sampleward, Edappally, Ernakulam, Keralam 600001',
       );
       expect(client.requests, 1);
       expect(response.bodyRead, isFalse);
@@ -358,11 +358,11 @@ void main() {
     () {
       final query = service.queryFromMapsUrl(
         Uri.parse(
-          'https://www.google.com/maps/place/I+love+my+pets+(Aquarium+%26+Petshop),+VIP+Panorama+Arcade,+Athani,+Kochi,+Keralam+683585/data=!4m2!3m1!1sabc',
+          'https://www.google.com/maps/place/Example+Pet+Store+(Aquarium+%26+Petshop),+Sample+Arcade,+Sampletown,+Kochi,+Keralam+600002/data=!4m2!3m1!1sabc',
         ),
       );
-      expect(query, contains('I love my pets'));
-      expect(query, contains('Athani, Kochi'));
+      expect(query, contains('Example Pet Store'));
+      expect(query, contains('Sampletown, Kochi'));
     },
   );
 }

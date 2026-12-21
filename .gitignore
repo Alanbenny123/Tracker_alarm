@@ -159,4 +159,22 @@ app.*.map.json
 __pycache__/
 *.pyc
 
+# Offline map packs and their OpenStreetMap sources are large (GitHub rejects
+# files over 100 MB). Host them as release assets, never in the repository.
+*.zip
+*.pbf
+
+# Python virtual environment for the pack-building scripts in tools/.
+.venv/
+venv/
+
+# Leftovers from editors and merges.
+*~
+*.orig
+*.rej
+*.bak
+
+# Claude Code git worktrees.
+.claude/worktrees/
+
 CLAUDE_HANDOFF.md

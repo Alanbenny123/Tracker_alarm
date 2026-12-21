@@ -41,7 +41,7 @@ class _RetryShareService extends SharedLocationService {
 class _NamedShareService extends SharedLocationService {
   @override
   Future<Place?> parse(String text) async {
-    resolvedQuery = "St. George's Syro-Malabar Church, Kalady";
+    resolvedQuery = "Example Church, Samplepura";
     return null;
   }
 }
@@ -115,10 +115,10 @@ void main() {
           ? 'a shared place with multiple matching pins asks the user to choose'
           : 'a shared place without coordinates requires choosing its matching pin',
       (tester) async {
-        const text = 'https://maps.app.goo.gl/wn1hjHyCztTvCcSZ6';
+        const text = 'https://maps.app.goo.gl/FakeLinkIdBBBBBBB2';
         final shared = stationA.copyWith(
-          name: "St. George's Syro-Malabar Church",
-          address: 'Kalady, Kerala',
+          name: "Example Church",
+          address: 'Samplepura, Kerala',
         );
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -134,19 +134,19 @@ void main() {
           return [
             const Place(
               name: 'Unrelated church',
-              address: 'Halifax, Canada',
+              address: 'Samplecity, Canada',
               latitude: 44.65,
               longitude: -63.63,
             ).toJson(),
             stationB
-                .copyWith(name: 'Kalady', address: 'Kalady, Kerala')
+                .copyWith(name: 'Samplepura', address: 'Samplepura, Kerala')
                 .toJson(),
             shared.toJson(),
             if (ambiguous)
               stationB
                   .copyWith(
-                    name: "St. George's Syro-Malabar Church",
-                    address: 'Another address, Kalady, Kerala',
+                    name: "Example Church",
+                    address: 'Another address, Samplepura, Kerala',
                   )
                   .toJson(),
           ];
@@ -171,7 +171,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(seconds: 1));
         await tester.pumpAndSettle();
-        expect(searches, ["St. George's Syro-Malabar Church, Kalady"]);
+        expect(searches, ["Example Church, Samplepura"]);
         expect(find.text('Unrelated church'), findsNothing);
         expect(
           tester.widget<MapView>(find.byType(MapView)).destination,
@@ -206,7 +206,7 @@ void main() {
     'a network failure offers Retry and never starts a generic worldwide search',
     (tester) async {
       const text =
-          'Hello pets\nhttps://maps.app.goo.gl/fwc4aVUmk4fWWyfy5?g_st=aw';
+          'Example Shop\nhttps://maps.app.goo.gl/FakeLinkIdAAAAAAA1?g_st=aw';
       final service = _RetryShareService();
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -325,11 +325,11 @@ void main() {
       await share('https://www.google.com/maps/place/First+shop/data=!1sfirst');
       expect(searches.last, 'First shop');
       await share(
-        'https://www.google.com/maps/place/Hello+pets,+Mamangalam/data=!1ssecond',
+        'https://www.google.com/maps/place/Example+Shop,+Sampleward/data=!1ssecond',
       );
-      expect(searches.last, 'Hello pets, Mamangalam');
+      expect(searches.last, 'Example Shop, Sampleward');
       expect(
-        find.widgetWithText(TextField, 'Hello pets, Mamangalam'),
+        find.widgetWithText(TextField, 'Example Shop, Sampleward'),
         findsOneWidget,
       );
       expect(find.text('First shop'), findsNothing);

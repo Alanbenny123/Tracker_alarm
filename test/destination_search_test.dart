@@ -177,25 +177,25 @@ void main() {
       await tester.pumpWidget(_app(places, stops, TravelMode.other, true));
       await tester.enterText(
         find.byType(TextField),
-        'Hello pets, Mamangalam, Edappally, Ernakulam, Keralam 682025',
+        'Example Shop, Sampleward, Edappally, Ernakulam, Keralam 600001',
       );
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
       places.requests.single.complete([
         const Place(
-          name: '3569',
-          address: '3569 Dutch Village Rd, Halifax, NS B3N 0E8, Canada',
+          name: '1',
+          address: '1 Example Road, Samplecity, XX 00000, Canada',
           latitude: 44.65,
           longitude: -63.63,
         ),
         stationA.copyWith(
-          name: 'Hello pets',
-          address: 'Mamangalam, Edappally, Ernakulam',
+          name: 'Example Shop',
+          address: 'Sampleward, Edappally, Ernakulam',
         ),
       ]);
       await tester.pump();
-      expect(find.text('3569'), findsNothing);
-      expect(find.text('Hello pets'), findsOneWidget);
+      expect(find.text('1'), findsNothing);
+      expect(find.text('Example Shop'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );
