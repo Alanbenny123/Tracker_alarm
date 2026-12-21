@@ -153,3 +153,4 @@ app.*.map.json
 __pycache__/
 *.pyc
 
+CLAUDE_HANDOFF.md
