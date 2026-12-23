@@ -806,6 +806,134 @@ class AlarmRuntimeTest {
         }
     }
 
+    private fun ringing(vararg ids: String) {
+        save(*ids.mapIndexed { index, id ->
+            entry(id).apply { status = "triggered"; distanceFired = true; triggeredAt = index + 1L }
+        }.toTypedArray())
+    }
+
+    private fun lockScreen() =
+        Robolectric.buildActivity(LockedAlarmActivity::class.java).create().start().resume()
+
+    private fun <T : android.view.View> LockedAlarmActivity.tagged(tag: String): T =
+        window.decorView.findViewWithTag<T>(tag)
+
+    private fun status(id: String) = MultiAlarmRuntime.states(app).first { it["id"] == id }["status"]
+
+    @Test fun lockScreenSaysWhyWhatAndHowManyAreWaiting() {
+        ringing("first", "second")
+        val screen = lockScreen()
+        val activity = screen.get()
+        assertEquals("Destination nearby", activity.tagged<android.widget.TextView>("reason").text.toString())
+        assertEquals("first", activity.tagged<android.widget.TextView>("name").text.toString())
+        assertEquals("Within 100 m · 1 more alert waiting",
+            activity.tagged<android.widget.TextView>("detail").text.toString())
+        screen.pause().stop().destroy()
+    }
+
+    @Test fun lockScreenForATimeAlarmLeavesOutTheRadiusAndAHiddenDetailLine() {
+        save(entry("clock").apply {
+            status = "triggered"; timeFired = true; triggerReason = "time"; triggeredAt = 1L
+        })
+        val screen = lockScreen()
+        val activity = screen.get()
+        assertEquals("Time alarm", activity.tagged<android.widget.TextView>("reason").text.toString())
+        assertEquals(android.view.View.GONE, activity.tagged<android.widget.TextView>("detail").visibility)
+        screen.pause().stop().destroy()
+    }
+
+    @Test fun lockScreenStopAndSnoozeActInOneTap() {
+        ringing("one")
+        val stop = lockScreen()
+        stop.get().tagged<android.widget.Button>("stop").performClick()
+        assertEquals("completed", status("one"))
+        stop.pause().stop().destroy()
+
+        ringing("two")
+        val snooze = lockScreen()
+        snooze.get().tagged<android.widget.Button>("snooze").performClick()
+        assertEquals("snoozed", status("two"))
+        val until = MultiAlarmRuntime.live(app).first { it.id == "two" }.snoozedUntil
+        assertTrue(until - System.currentTimeMillis() in 50_000L..61_000L)
+        snooze.pause().stop().destroy()
+    }
+
+    @Test fun endingATripFromTheLockScreenNeedsASecondTap() {
+        ringing("trip")
+        val screen = lockScreen()
+        val end = screen.get().tagged<android.widget.Button>("end")
+        assertEquals("End this trip", end.text.toString())
+        end.performClick()
+        assertEquals("the first tap only asks", "triggered", status("trip"))
+        assertEquals("Tap again to end trip", end.text.toString())
+        end.performClick()
+        assertEquals("completed", status("trip"))
+        screen.pause().stop().destroy()
+    }
+
+    @Test fun anUnconfirmedEndTripGoesBackAfterFourSecondsAndAsksAgain() {
+        ringing("trip")
+        val screen = lockScreen()
+        val end = screen.get().tagged<android.widget.Button>("end")
+        end.performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+        assertEquals("Tap again to end trip", end.text.toString())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        assertEquals("End this trip", end.text.toString())
+        end.performClick()
+        assertEquals("a tap after the reset asks again, it does not end", "triggered", status("trip"))
+        screen.pause().stop().destroy()
+    }
+
+    @Test fun leavingTheLockScreenForgetsAHalfConfirmedEndTrip() {
+        ringing("trip")
+        val screen = lockScreen()
+        val end = screen.get().tagged<android.widget.Button>("end")
+        end.performClick()
+        screen.pause()
+        assertEquals("End this trip", end.text.toString())
+        screen.resume()
+        end.performClick()
+        assertEquals("triggered", status("trip"))
+        screen.pause().stop().destroy()
+    }
+
+    @Test fun lockScreenControlsAreLargeSpacedApartAndRankedByImportance() {
+        ringing("trip")
+        val screen = lockScreen()
+        val activity = screen.get()
+        val density = activity.resources.displayMetrics.density
+        fun height(tag: String) = activity.tagged<android.widget.Button>(tag).layoutParams.height / density
+        fun topMargin(tag: String) =
+            (activity.tagged<android.widget.Button>(tag).layoutParams as android.widget.LinearLayout.LayoutParams).topMargin / density
+        assertTrue("stop ${height("stop")}", height("stop") >= 64f)
+        assertTrue("snooze ${height("snooze")}", height("snooze") >= 56f)
+        assertTrue("end ${height("end")} is still a comfortable tap target", height("end") >= 48f)
+        assertTrue(height("stop") > height("snooze") && height("snooze") > height("end"))
+        assertTrue("End is kept well away from the others: ${topMargin("end")}", topMargin("end") >= 32f)
+        listOf("stop", "snooze", "end").forEach {
+            assertTrue(it, activity.tagged<android.widget.Button>(it).textSize / activity.resources.displayMetrics.scaledDensity >= 16f)
+        }
+        screen.pause().stop().destroy()
+    }
+
+    @Test fun ringingNotificationOffersTwoSnoozesAndStopButNoLongerEndTrip() {
+        ringing("note")
+        val notification = MultiAlarmRuntime.alarmNotification(app, MultiAlarmRuntime.ringing(app)!!)
+        assertEquals(listOf("Snooze 1 min", "Snooze 5 min", "Stop alert"),
+            notification.actions.map { it.title.toString() })
+    }
+
+    @Test fun fiveMinuteSnoozeFromTheNotificationWorksAndAnOldEndButtonStillDoes() {
+        ringing("five", "old")
+        MultiAlarmReceiver().onReceive(app, Intent("tracker_alarm.MULTI_SNOOZE5").putExtra("id", "five"))
+        assertEquals("snoozed", status("five"))
+        val until = MultiAlarmRuntime.live(app).first { it.id == "five" }.snoozedUntil
+        assertTrue(until - System.currentTimeMillis() in 290_000L..301_000L)
+        MultiAlarmReceiver().onReceive(app, Intent("tracker_alarm.MULTI_END").putExtra("id", "old"))
+        assertEquals("completed", status("old"))
+    }
+
     @Test fun lockScreenActivityHasNoAppNavigationAndRejectsMissingAlarm() {
         val inactive = Robolectric.buildActivity(LockedAlarmActivity::class.java).create()
         assertTrue(inactive.get().isFinishing)

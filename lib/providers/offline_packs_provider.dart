@@ -66,6 +66,29 @@ class OfflinePacksController extends ChangeNotifier {
   /// True after [cancelDownload], until the run has wound down.
   bool cancelRequested = false;
 
+  /// Bytes each installed region takes on this phone, by region id. Filled in
+  /// the background, so a region may be missing for a moment after it appears.
+  final Map<String, int> packBytes = {};
+  final Set<String> _unmeasurable = {};
+  bool _measuring = false;
+  bool _disposed = false;
+
+  /// Bumped whenever a region's stored size may be wrong, so a measurement
+  /// that began before a reinstall cannot write its out-of-date answer. Kept
+  /// per region, so installing one does not discard another's measurement.
+  final Map<String, int> _packEpochs = {};
+  int _allEpoch = 0;
+
+  (int, int) _stamp(String id) => (_allEpoch, _packEpochs[id] ?? 0);
+
+  /// All installed regions together, or null until every one is measured.
+  int? get totalPackBytes {
+    if (packs.isEmpty || packs.any((pack) => !packBytes.containsKey(pack.id))) {
+      return null;
+    }
+    return packs.fold<int>(0, (sum, pack) => sum + packBytes[pack.id]!);
+  }
+
   /// What is being downloaded, for the progress banner. Null for a typed link.
   String? downloadName;
   int receivedBytes = 0;
@@ -87,6 +110,7 @@ class OfflinePacksController extends ChangeNotifier {
       error = 'Could not read offline maps: $e';
     }
     notifyListeners();
+    _measurePacks();
   }
 
   OfflinePack? covering(double latitude, double longitude) {
@@ -122,7 +146,13 @@ class OfflinePacksController extends ChangeNotifier {
     List<OfflinePackListing> listings,
   ) => _run([
     for (final listing in listings)
-      _Job(listing.url, listing.sha256, listing.bytes, listing.name),
+      _Job(
+        listing.url,
+        listing.sha256,
+        listing.bytes,
+        listing.name,
+        listing.id,
+      ),
   ]);
 
   /// One pack. Pass a listing's [sha256] and [bytes] to have the archive
@@ -134,6 +164,13 @@ class OfflinePacksController extends ChangeNotifier {
     int? bytes,
     String? name,
   }) => _run([_Job(url, sha256, bytes, name)]);
+
+  /// Hides the message about the last failed download.
+  void dismissError() {
+    if (error == null) return;
+    error = null;
+    notifyListeners();
+  }
 
   /// Stops the running download as soon as the next data arrives and skips the
   /// rest of the queue. A region already being unpacked finishes first.
@@ -190,6 +227,7 @@ class OfflinePacksController extends ChangeNotifier {
             },
           );
           installed.add(job.label);
+          _forgetSize(job.id);
           await _refreshPacks(store);
         } on OfflineDownloadCancelled {
           cancelled = true;
@@ -217,7 +255,7 @@ class OfflinePacksController extends ChangeNotifier {
       notDownloaded: notDownloaded,
       cancelled: cancelled,
     );
-    error = _errorFor(summary, jobs.length, lastReason);
+    error = _errorFor(summary, jobs.length, lastReason, jobs.first.label);
     notifyListeners();
     return summary;
   }
@@ -236,9 +274,67 @@ class OfflinePacksController extends ChangeNotifier {
     try {
       packs = await store.installed();
       notifyListeners();
+      _measurePacks();
     } catch (_) {
       // The next load will read them again; the download itself succeeded.
     }
+  }
+
+  /// Drops a stored size that a download or delete has made wrong. A typed
+  /// link has no known id, so every size is measured again.
+  void _forgetSize(String? id) {
+    if (id == null) {
+      _allEpoch++;
+      packBytes.clear();
+      _unmeasurable.clear();
+    } else {
+      _packEpochs[id] = (_packEpochs[id] ?? 0) + 1;
+      packBytes.remove(id);
+      _unmeasurable.remove(id);
+    }
+  }
+
+  /// Measures every region that has no size yet, one at a time, off the UI.
+  void _measurePacks() {
+    final store = _store;
+    if (store == null || _measuring || _disposed) return;
+    final pending = [
+      for (final pack in packs)
+        if (!packBytes.containsKey(pack.id) && !_unmeasurable.contains(pack.id))
+          pack,
+    ];
+    if (pending.isEmpty) return;
+    _measuring = true;
+    unawaited(() async {
+      try {
+        for (final pack in pending) {
+          final stamp = _stamp(pack.id);
+          try {
+            final bytes = await store.sizeOnDisk(pack);
+            // The region may have been replaced or removed while it was counted.
+            if (_disposed ||
+                stamp != _stamp(pack.id) ||
+                !packs.any((p) => p.id == pack.id)) {
+              continue;
+            }
+            packBytes[pack.id] = bytes;
+            notifyListeners();
+          } catch (_) {
+            _unmeasurable.add(pack.id);
+          }
+        }
+      } finally {
+        _measuring = false;
+      }
+      // Regions may have arrived while this pass was running.
+      _measurePacks();
+    }());
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   /// Why a region failed, in words for the person using the app.
@@ -263,10 +359,11 @@ class OfflinePacksController extends ChangeNotifier {
     OfflineDownloadSummary summary,
     int total,
     String? lastReason,
+    String firstLabel,
   ) {
     if (summary.failed.isEmpty) return null;
     if (total == 1) {
-      return 'Could not download offline map: $lastReason';
+      return 'Could not download $firstLabel: $lastReason';
     }
     final buffer = StringBuffer(
       'Could not install ${summary.failed.length} of $total regions. '
@@ -282,8 +379,10 @@ class OfflinePacksController extends ChangeNotifier {
     await load();
     if (_store == null) throw StateError(error ?? 'Offline maps unavailable');
     await _store!.delete(pack);
+    _forgetSize(pack.id);
     packs = await _store!.installed();
     notifyListeners();
+    _measurePacks();
   }
 
   Future<List<Place>> search(
@@ -303,11 +402,14 @@ class OfflinePacksController extends ChangeNotifier {
 }
 
 class _Job {
-  const _Job(this.url, this.sha256, this.bytes, this.name);
+  const _Job(this.url, this.sha256, this.bytes, this.name, [this.id]);
   final Uri url;
   final String? sha256;
   final int? bytes;
   final String? name;
+
+  /// The region's id when it came from the catalog; null for a typed link.
+  final String? id;
 
   String get label => name ?? 'offline map';
 }

@@ -95,7 +95,7 @@ class GuideScreen extends StatelessWidget {
             'Manual battery confirmation expires when you leave the app or after 15 minutes. Recheck No restrictions before confirming again. Zero alarm volume or Do Not Disturb may silence the alert; setup shows warnings for these settings.',
             'Keep phone location services on. If your phone has an Autostart control, allow this app there too. Some phones may still delay background GPS; choose a larger distance when travelling quickly.',
             'Underground metro tunnels can weaken or block GPS. Set the alarm and a suitable radius before entering a tunnel; an alert may be delayed until the phone gets another position.',
-            'When the alarm rings, open its notification or the app to snooze or stop it. Alarms & reminders access lets short snoozes ring while the phone is idle. Force-stopping the app stops background monitoring.',
+            'When the alarm rings, use its notification (Snooze 1 min, Snooze 5 min, Stop alert), the lock-screen alarm, or the app to snooze or stop it. Ending a trip from the lock screen needs a second tap. Alarms & reminders access lets short snoozes ring while the phone is idle. Force-stopping the app stops background monitoring.',
           ],
         ),
         const _GuideSection(
@@ -125,6 +125,7 @@ class GuideScreen extends StatelessWidget {
             'Google map tiles, bus/metro/railway stop searches, and many place searches need internet. A Google Maps short link also needs internet to resolve.',
             'Regions you download under Offline maps give you map tiles and searchable places and stops without internet. Download them while online; each one is checked against the region list before it is installed.',
             'The online map is hidden on the active alarm screen by default. You can still see the remaining distance there while offline.',
+            'On Choose destination, the map button under the title shows which map you are using. If the internet looks unreachable and a downloaded region covers where you are, the app offers that map; it never switches by itself.',
           ],
         ),
         const _GuideSection(

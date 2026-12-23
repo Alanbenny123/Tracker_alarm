@@ -53,6 +53,30 @@ class _FakeStore extends OfflinePackStore {
   var running = 0;
   var mostAtOnce = 0;
 
+  /// What [sizeOnDisk] reports, per region id.
+  final diskBytes = <String, int>{};
+  final measured = <String>[];
+  final unreadable = <String>{};
+
+  /// While set, each size reading waits for the test to answer it.
+  bool gateSizes = false;
+  final gates = <Completer<int>>[];
+
+  @override
+  Future<int> sizeOnDisk(OfflinePack pack) async {
+    measured.add(pack.id);
+    if (unreadable.contains(pack.id)) throw const FileSystemException('gone');
+    if (gateSizes) {
+      final gate = Completer<int>();
+      gates.add(gate);
+      return gate.future;
+    }
+    return diskBytes[pack.id] ?? 1000;
+  }
+
+  @override
+  Future<void> delete(OfflinePack pack) async => installedIds.remove(pack.id);
+
   _Behaviour behave = (id, cancelled, installing, progress) async {
     progress(10, 100);
   };
@@ -323,6 +347,33 @@ void main() {
     expect(store.checksums, [null], reason: 'a typed link has no checksum');
   });
 
+  test('a failed single region is named in the message', () async {
+    store.behave = (id, cancelled, installing, progress) async {
+      throw const FormatException('Offline pack has too many unusable places');
+    };
+    final summary = await controller.downloadAll([goa]);
+    expect(summary.installed, isEmpty);
+    expect(
+      controller.error,
+      'Could not download Goa: Offline pack has too many unusable places',
+    );
+  });
+
+  test('a failure message can be dismissed', () async {
+    store.behave = (id, cancelled, installing, progress) async {
+      throw const FormatException('boom');
+    };
+    await controller.downloadAll([goa]);
+    expect(controller.error, isNotNull);
+    var changes = 0;
+    controller.addListener(() => changes++);
+    controller.dismissError();
+    expect(controller.error, isNull);
+    expect(changes, 1);
+    controller.dismissError();
+    expect(changes, 1, reason: 'nothing to dismiss, nothing to redraw');
+  });
+
   test('a later run starts clean after a failed one', () async {
     store.behave = (id, cancelled, installing, progress) async {
       throw const SocketException('offline');
@@ -334,5 +385,112 @@ void main() {
     final summary = await controller.downloadAll([kerala]);
     expect(summary.allInstalled, isTrue);
     expect(controller.error, isNull);
+  });
+
+  group('sizes on disk', () {
+    test('appear for each region, and the total waits for every one', () async {
+      store.diskBytes.addAll({'kerala': 38 * _megabyte, 'goa': 12 * _megabyte});
+      await controller.downloadAll([kerala, goa]);
+      await _until(() => controller.totalPackBytes != null);
+      expect(controller.packBytes, {
+        'kerala': 38 * _megabyte,
+        'goa': 12 * _megabyte,
+      });
+      expect(controller.totalPackBytes, 50 * _megabyte);
+    });
+
+    test('there is no total while a region is still being measured', () async {
+      store.gateSizes = true;
+      await controller.downloadAll([kerala, goa]);
+      await _until(() => store.gates.isNotEmpty);
+      expect(controller.totalPackBytes, isNull);
+      store.gates.first.complete(5);
+      await _until(() => store.gates.length == 2);
+      expect(
+        controller.totalPackBytes,
+        isNull,
+        reason: 'Goa is not counted yet',
+      );
+      store.gates.last.complete(7);
+      await _until(() => controller.totalPackBytes != null);
+      expect(controller.totalPackBytes, 12);
+      expect(store.measured, [
+        'kerala',
+        'goa',
+      ], reason: 'installing Goa did not make Kerala be counted twice');
+    });
+
+    test('there is no total with nothing installed', () {
+      expect(controller.totalPackBytes, isNull);
+    });
+
+    test('a region that is installed again is measured again', () async {
+      store.diskBytes['kerala'] = 100;
+      await controller.downloadAll([kerala]);
+      await _until(() => controller.packBytes['kerala'] == 100);
+      store.diskBytes['kerala'] = 250;
+      await controller.downloadAll([kerala]);
+      await _until(() => controller.packBytes['kerala'] == 250);
+    });
+
+    test(
+      'a reading that began before a reinstall cannot store the old size',
+      () async {
+        final seen = <int?>[];
+        controller.addListener(() => seen.add(controller.packBytes['kerala']));
+        store.gateSizes = true;
+        await controller.downloadAll([kerala]);
+        await _until(() => store.gates.length == 1); // measuring the first copy
+        await controller.downloadAll([kerala]); // replaces it meanwhile
+        store.gates[0].complete(100); // the old copy's size arrives late
+        await _until(() => store.gates.length == 2); // measured again
+        store.gates[1].complete(250);
+        await _until(() => controller.packBytes['kerala'] == 250);
+        expect(
+          seen,
+          isNot(contains(100)),
+          reason: 'the stale size was never shown',
+        );
+      },
+    );
+
+    test('deleting a region forgets its size and the total follows', () async {
+      store.diskBytes.addAll({'kerala': 40, 'goa': 2});
+      await controller.downloadAll([kerala, goa]);
+      await _until(() => controller.totalPackBytes == 42);
+      await controller.delete(controller.packs.first);
+      expect(controller.packBytes.containsKey('kerala'), isFalse);
+      expect(controller.totalPackBytes, 2);
+    });
+
+    test(
+      'an unreadable region is skipped without blocking or looping',
+      () async {
+        store.diskBytes['kerala'] = 9;
+        store.unreadable.add('goa');
+        await controller.downloadAll([kerala, goa]);
+        await _until(() => controller.packBytes.containsKey('kerala'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(controller.packBytes.containsKey('goa'), isFalse);
+        expect(controller.totalPackBytes, isNull);
+        expect(
+          store.measured.where((id) => id == 'goa'),
+          hasLength(1),
+          reason: 'tried once, not again and again',
+        );
+      },
+    );
+
+    test(
+      'measuring that finishes after the controller is gone is harmless',
+      () async {
+        store.gateSizes = true;
+        await controller.downloadAll([kerala]);
+        await _until(() => store.gates.isNotEmpty);
+        controller.dispose();
+        store.gates.first.complete(5);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      },
+    );
   });
 }

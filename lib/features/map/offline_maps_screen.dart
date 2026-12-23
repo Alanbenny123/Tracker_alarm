@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../models/offline_map_args.dart';
 import '../../providers/offline_packs_provider.dart';
 import '../../services/offline_pack_store.dart';
 
@@ -47,18 +49,29 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
   }
 
   Future<void> _install(Uri uri, {OfflinePackListing? listing}) async {
+    final controller = ref.read(offlinePacksProvider);
+    final before = {for (final pack in controller.packs) pack.id};
     try {
-      final summary = await ref
-          .read(offlinePacksProvider)
-          .download(
-            uri,
-            sha256: listing?.sha256,
-            bytes: listing?.bytes,
-            name: listing?.name,
-          );
+      final summary = await controller.download(
+        uri,
+        sha256: listing?.sha256,
+        bytes: listing?.bytes,
+        name: listing?.name,
+      );
       if (!mounted) return;
       if (summary.installed.isNotEmpty) link.clear();
-      _report(summary, total: 1);
+      // The region that just arrived, so the message can offer its map. A
+      // typed link has no id, so it is whichever region is new.
+      final arrived = summary.installed.isEmpty
+          ? null
+          : controller.packs
+                .where(
+                  (pack) => listing != null
+                      ? pack.id == listing.id
+                      : !before.contains(pack.id),
+                )
+                .firstOrNull;
+      _report(summary, total: 1, name: listing?.name, openable: arrived);
     } catch (_) {
       // The controller shows the specific download/validation error.
     }
@@ -66,7 +79,12 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
 
   /// Tells the user how a run ended. Failures are explained in the banner at
   /// the top, so this only covers what the banner does not.
-  void _report(OfflineDownloadSummary summary, {required int total}) {
+  void _report(
+    OfflineDownloadSummary summary, {
+    required int total,
+    String? name,
+    OfflinePack? openable,
+  }) {
     final installed = summary.installed.length;
     final String? message;
     if (summary.cancelled) {
@@ -75,7 +93,7 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
           : 'Download cancelled. $installed of $total installed.';
     } else if (summary.allInstalled) {
       message = total == 1
-          ? 'Offline map installed.'
+          ? (name == null ? 'Offline map installed.' : '$name installed')
           : 'Installed all $total regions.';
     } else if (installed > 0) {
       message = 'Installed $installed of $total. See the top of the screen.';
@@ -83,8 +101,23 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
       message = null;
     }
     if (message == null) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    // Taken now: the message can outlive this screen.
+    final router = GoRouter.maybeOf(context);
+    final offer = router != null && summary.allInstalled ? openable : null;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        // Long enough to read and reach, as the button is the point.
+        duration: Duration(seconds: offer == null ? 4 : 8),
+        action: offer == null
+            ? null
+            : SnackBarAction(
+                label: 'Use on map',
+                onPressed: () =>
+                    router!.push('/pick', extra: OfflineMapArgs(offer.id)),
+              ),
+      ),
+    );
   }
 
   void _toggleSelecting() {
@@ -291,6 +324,19 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
                   'Installed regions',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
+                if (controller.packs.isNotEmpty &&
+                    controller.totalPackBytes != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      'On this phone: ${_formatSize(controller.totalPackBytes!)} '
+                      'in ${controller.packs.length} '
+                      '${controller.packs.length == 1 ? 'region' : 'regions'}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
                 if (controller.packs.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 12),
@@ -307,7 +353,8 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
                       leading: const Icon(Icons.offline_pin_outlined),
                       title: Text(pack.name),
                       subtitle: Text(
-                        '${pack.placeCount} places · zoom ${pack.minZoom}–${pack.maxZoom}',
+                        '${controller.packBytes[pack.id] == null ? '' : '${_formatSize(controller.packBytes[pack.id]!)} · '}'
+                        '${_thousands(pack.placeCount)} places · zoom ${pack.minZoom}–${pack.maxZoom}',
                       ),
                       trailing: IconButton(
                         tooltip: 'Delete ${pack.name}',
@@ -551,19 +598,29 @@ class _TransferBanner extends StatelessWidget {
     return Material(
       color: scheme.errorContainer,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+        padding: const EdgeInsets.fromLTRB(20, 4, 4, 4),
         child: Semantics(
           liveRegion: true,
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Icon(Icons.error_outline, color: scheme.onErrorContainer),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  error,
-                  style: TextStyle(color: scheme.onErrorContainer),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    error,
+                    style: TextStyle(color: scheme.onErrorContainer),
+                  ),
                 ),
+              ),
+              // An old failure should not sit on the screen until the next
+              // download starts.
+              IconButton(
+                tooltip: 'Dismiss',
+                icon: Icon(Icons.close, color: scheme.onErrorContainer),
+                onPressed: controller.dismissError,
               ),
             ],
           ),
@@ -583,6 +640,12 @@ String _nameList(Iterable<String> names) {
   }
   return '${all.take(all.length - 1).join(', ')} and ${all.last}';
 }
+
+/// 52000 becomes 52,000.
+String _thousands(int value) => value.toString().replaceAllMapped(
+  RegExp(r'\B(?=(\d{3})+(?!\d))'),
+  (_) => ',',
+);
 
 String _formatSize(int bytes) {
   const megabyte = 1024 * 1024;

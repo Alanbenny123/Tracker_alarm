@@ -11,6 +11,7 @@ import 'features/help/guide_screen.dart';
 import 'features/map/destination_picker_screen.dart';
 import 'features/map/offline_maps_screen.dart';
 import 'models/alarm_setup_args.dart';
+import 'models/offline_map_args.dart';
 import 'models/place.dart';
 import 'models/shared_place_search_args.dart';
 import 'models/travel_mode.dart';
@@ -74,6 +75,9 @@ class _TrackerAlarmAppState extends ConsumerState<TrackerAlarmApp>
               ? (state.extra as DestinationReselectArgs).mode
               : null,
           returnSelection: state.extra is DestinationReselectArgs,
+          initialOfflinePackId: state.extra is OfflineMapArgs
+              ? (state.extra as OfflineMapArgs).packId
+              : null,
         ),
       ),
       GoRoute(

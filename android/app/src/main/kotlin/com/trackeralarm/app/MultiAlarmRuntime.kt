@@ -859,9 +859,12 @@ object MultiAlarmRuntime {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setPriority(Notification.PRIORITY_MAX)
             .setContentIntent(open).setFullScreenIntent(lockedAlarm, true)
+            // Ending a trip is not offered here: one tap beside Stop on a lock
+            // screen is too easy to hit by mistake. It stays on the lock-screen
+            // alarm (two taps) and in the app (with a confirmation).
             .addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "Snooze 1 min", action(context, entry.id, "SNOOZE", 43)).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "Snooze 5 min", action(context, entry.id, "SNOOZE5", 45)).build())
             .addAction(Notification.Action.Builder(android.R.drawable.ic_delete, "Stop alert", action(context, entry.id, "DISMISS", 44)).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "End trip", action(context, entry.id, "END", 45)).build())
             .setOngoing(true).build()
     }
 

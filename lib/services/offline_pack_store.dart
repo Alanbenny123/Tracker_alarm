@@ -131,13 +131,19 @@ class OfflinePack {
   final int placeCount;
   final List<OfflineCoveragePolygon> coverage;
 
+  /// Whether a point is inside the region's bounding box.
+  bool withinBounds(double latitude, double longitude) =>
+      latitude >= south &&
+      latitude <= north &&
+      longitude >= west &&
+      longitude <= east;
+
+  /// Whether a point is inside the region's outline. The stored outline is a
+  /// simplified copy of the real border, so a point a few metres outside it can
+  /// still be part of the region; use [withinBounds] to check data, and this
+  /// to choose which region to show.
   bool contains(double latitude, double longitude) {
-    if (latitude < south ||
-        latitude > north ||
-        longitude < west ||
-        longitude > east) {
-      return false;
-    }
+    if (!withinBounds(latitude, longitude)) return false;
     return coverage.isEmpty ||
         coverage.any((polygon) => polygon.contains(latitude, longitude));
   }
@@ -609,12 +615,9 @@ class OfflinePackStore {
           await destination.writeAsBytes(bytes, flush: false);
         }
         final pack = await _readPack(staging);
-        final places = await _readPlaces(pack);
-        if (places.length != pack.placeCount) {
-          throw const FormatException(
-            'Offline pack place count does not match',
-          );
-        }
+        // Reads every place, so a damaged list is caught before anything that
+        // is already installed gets replaced.
+        await _readPlaces(pack);
         final target = Directory('${root.path}/${pack.id}');
         final backup = Directory('${root.path}/.old-${pack.id}');
         if (await backup.exists()) await backup.delete(recursive: true);
@@ -635,6 +638,19 @@ class OfflinePackStore {
     } finally {
       input.close();
     }
+  }
+
+  /// How many of a region's places the app ignores: malformed ones, ones
+  /// outside its bounds, and ones of a kind this version does not know. Zero for
+  /// a well-built pack, so a publisher can check for it.
+  Future<int> ignoredPlaces(OfflinePack pack) async =>
+      pack.placeCount - (await _readPlaces(pack)).length;
+
+  /// Bytes this region's files take on the phone. Counted in a background
+  /// isolate, because a region holds tens of thousands of map tiles.
+  Future<int> sizeOnDisk(OfflinePack pack) {
+    final path = pack.directory.path;
+    return Isolate.run(() => _directoryBytes(path));
   }
 
   Future<void> delete(OfflinePack pack) async {
@@ -735,6 +751,19 @@ class OfflinePackStore {
   }
 }
 
+int _directoryBytes(String path) {
+  final directory = Directory(path);
+  if (!directory.existsSync()) return 0;
+  var total = 0;
+  for (final entity in directory.listSync(
+    recursive: true,
+    followLinks: false,
+  )) {
+    if (entity is File) total += entity.lengthSync();
+  }
+  return total;
+}
+
 const _maxPlacesFileBytes = 100 * 1024 * 1024;
 const _maxPlaces = 2000000;
 
@@ -774,9 +803,40 @@ Future<List<_OfflineEntry>> _decodePlacesFile(String directoryPath) async {
   if (decoded is! List || decoded.length > _maxPlaces) {
     throw const FormatException('Invalid offline place list');
   }
-  return decoded
-      .map((item) => _OfflineEntry.fromJson(item, pack))
-      .toList(growable: false);
+  if (decoded.length != pack.placeCount) {
+    throw const FormatException('Offline pack place count does not match');
+  }
+  // One stray place must never cost a person the whole region: a handful sit a
+  // few metres outside the simplified outline, and a newer pack may hold kinds
+  // of place this version does not know. Skip those, and refuse only a list
+  // that is mostly unusable, which means the file is damaged.
+  final entries = <_OfflineEntry>[];
+  var malformed = 0;
+  for (final item in decoded) {
+    final (entry, skipped) = _OfflineEntry.parse(item, pack);
+    if (entry != null) {
+      entries.add(entry);
+    } else if (skipped == _Skipped.malformed) {
+      malformed++;
+    }
+  }
+  if (malformed * _maxMalformedShare > decoded.length) {
+    throw const FormatException('Offline pack has too many unusable places');
+  }
+  return entries;
+}
+
+/// A place list may have at most one malformed place in this many.
+const _maxMalformedShare = 10;
+
+/// Why a place in a region's list was left out.
+enum _Skipped {
+  /// Missing fields, impossible coordinates, or outside the region.
+  malformed,
+
+  /// A well-formed place of a kind this version of the app does not know. Never
+  /// counted against the pack.
+  unknownKind,
 }
 
 class _OfflineEntry {
@@ -784,10 +844,9 @@ class _OfflineEntry {
   final Place place;
   final TravelMode mode;
 
-  static _OfflineEntry fromJson(Object? json, OfflinePack pack) {
-    if (json is! Map<String, dynamic>) {
-      throw const FormatException('Invalid offline place');
-    }
+  /// The place, or the reason it cannot be used. Never throws.
+  static (_OfflineEntry?, _Skipped?) parse(Object? json, OfflinePack pack) {
+    if (json is! Map<String, dynamic>) return (null, _Skipped.malformed);
     final name = json['name'];
     final address = json['address'];
     final latitude = json['latitude'];
@@ -799,26 +858,30 @@ class _OfflineEntry {
         latitude is! num ||
         longitude is! num ||
         type is! String) {
-      throw const FormatException('Invalid offline place');
+      return (null, _Skipped.malformed);
     }
     final lat = latitude.toDouble();
     final lon = longitude.toDouble();
-    if (!lat.isFinite || !lon.isFinite || !pack.contains(lat, lon)) {
-      throw const FormatException('Offline place outside pack');
+    // The bounding box, not the outline: see OfflinePack.contains.
+    if (!lat.isFinite || !lon.isFinite || !pack.withinBounds(lat, lon)) {
+      return (null, _Skipped.malformed);
     }
     final mode = TravelMode.values
         .where((value) => value.name == type)
         .firstOrNull;
-    if (mode == null) throw const FormatException('Invalid offline place type');
-    return _OfflineEntry(
-      Place(
-        id: 'osm:${pack.id}:${json['id'] ?? '$lat,$lon'}',
-        name: name.trim(),
-        address: address,
-        latitude: lat,
-        longitude: lon,
+    if (mode == null) return (null, _Skipped.unknownKind);
+    return (
+      _OfflineEntry(
+        Place(
+          id: 'osm:${pack.id}:${json['id'] ?? '$lat,$lon'}',
+          name: name.trim(),
+          address: address,
+          latitude: lat,
+          longitude: lon,
+        ),
+        mode,
       ),
-      mode,
+      null,
     );
   }
 }

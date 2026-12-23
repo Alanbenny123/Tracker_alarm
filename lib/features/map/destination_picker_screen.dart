@@ -26,6 +26,7 @@ class DestinationPickerScreen extends ConsumerStatefulWidget {
     this.placesService,
     this.stopsService,
     this.sharedPlace = false,
+    this.initialOfflinePackId,
   });
   final String? initialQuery;
   final TravelMode? initialMode;
@@ -33,6 +34,9 @@ class DestinationPickerScreen extends ConsumerStatefulWidget {
   final PlacesService? placesService;
   final TransitStopsService? stopsService;
   final bool sharedPlace;
+
+  /// Start on this downloaded region's map instead of Google Maps.
+  final String? initialOfflinePackId;
   @override
   ConsumerState<DestinationPickerScreen> createState() =>
       _DestinationPickerScreenState();
@@ -63,6 +67,11 @@ class _DestinationPickerScreenState
   String? transitNotice;
   bool offlineMode = false;
   OfflinePack? selectedOfflinePack;
+
+  /// Whether the internet looked reachable; null until checked, and only
+  /// checked when a downloaded region could be offered.
+  bool? _online;
+  bool _offlinePromptDismissed = false;
 
   OfflinePack? _packForCurrentArea(OfflinePacksController packs) {
     if (!offlineMode || packs.packs.isEmpty) return null;
@@ -128,11 +137,59 @@ class _DestinationPickerScreenState
         if (mounted) search();
       });
     }
-    if (mode.usesStops && query == null) {
+    final packId = widget.initialOfflinePackId;
+    if (packId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openInitialPack(packId);
+      });
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _checkConnection();
+      });
+    }
+    if (mode.usesStops && query == null && packId == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadNearby();
       });
     }
+  }
+
+  Future<void> _openInitialPack(String id) async {
+    final packs = ref.read(offlinePacksProvider);
+    await packs.load();
+    if (!mounted) return;
+    final pack = packs.packs.where((pack) => pack.id == id).firstOrNull;
+    if (pack != null) {
+      _useOfflinePack(pack);
+    } else if (mode.usesStops) {
+      _loadNearby();
+    }
+  }
+
+  Future<void> _checkConnection() async {
+    final packs = ref.read(offlinePacksProvider);
+    await packs.load();
+    // Nothing to offer without a downloaded region, so do not even look.
+    if (!mounted || packs.packs.isEmpty) return;
+    final online = await ref.read(connectivityProbeProvider).isOnline();
+    if (mounted) setState(() => _online = online);
+  }
+
+  /// The downloaded region to suggest when there is no internet, if one covers
+  /// where the person is looking, or is the only one installed.
+  OfflinePack? _offlineSuggestion(
+    OfflinePacksController packs,
+    LatLng? position,
+  ) {
+    if (offlineMode ||
+        _online != false ||
+        _offlinePromptDismissed ||
+        packs.packs.isEmpty) {
+      return null;
+    }
+    final point = areaCenter ?? position;
+    if (point != null) return packs.covering(point.latitude, point.longitude);
+    return packs.packs.length == 1 ? packs.packs.single : null;
   }
 
   @override
@@ -502,11 +559,139 @@ class _DestinationPickerScreenState
     });
   }
 
+  /// A labelled, full-height control, so it is findable and easy to hit. It was
+  /// an unlabelled icon about 40 by 24 dp, and it is the only way to switch to
+  /// a downloaded map.
+  Widget _mapSourceButton(OfflinePacksController packs, OfflinePack? current) {
+    final scheme = Theme.of(context).colorScheme;
+    final label = offlineMode
+        ? '${current?.name ?? 'Offline'} · offline'
+        : 'Google · online';
+    return PopupMenuButton<String>(
+      tooltip: 'Choose map source',
+      onSelected: (value) {
+        if (value == 'manage') {
+          context.push('/offline-maps');
+        } else if (value == 'online') {
+          _useOnlineMap();
+        } else {
+          _useOfflinePack(
+            packs.packs.firstWhere((pack) => pack.id == value.substring(5)),
+          );
+        }
+      },
+      itemBuilder: (_) => [
+        const PopupMenuItem(
+          value: 'online',
+          child: Text('Google Maps · online'),
+        ),
+        for (final pack in packs.packs)
+          PopupMenuItem(
+            value: 'pack:${pack.id}',
+            child: Text('${pack.name} · offline'),
+          ),
+        const PopupMenuItem(
+          value: 'manage',
+          child: Text('Download offline maps'),
+        ),
+      ],
+      child: Semantics(
+        button: true,
+        label: 'Map source: $label',
+        excludeSemantics: true,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border.all(color: scheme.outlineVariant),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    offlineMode
+                        ? Icons.offline_pin_outlined
+                        : Icons.map_outlined,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const Icon(Icons.arrow_drop_down),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Offered when the internet looks unreachable and a downloaded region
+  /// covers the area. Easy to ignore: it never changes the map by itself.
+  Widget _offlineBanner(OfflinePack pack) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Semantics(
+        liveRegion: true,
+        child: Material(
+          color: scheme.secondaryContainer,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.wifi_off_outlined,
+                  size: 18,
+                  color: scheme.onSecondaryContainer,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'No internet. Use the ${pack.name} map?',
+                    style: TextStyle(color: scheme.onSecondaryContainer),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    setState(() => _offlinePromptDismissed = true);
+                    _useOfflinePack(pack);
+                  },
+                  child: const Text('Use'),
+                ),
+                IconButton(
+                  tooltip: 'Dismiss',
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () =>
+                      setState(() => _offlinePromptDismissed = true),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final position = ref.watch(locationProvider).position;
     final offlinePacks = ref.watch(offlinePacksProvider);
     final offlinePack = _packForCurrentArea(offlinePacks);
+    final offlineSuggestion = _offlineSuggestion(
+      offlinePacks,
+      position == null ? null : LatLng(position.latitude, position.longitude),
+    );
     ref.listen(locationProvider, (_, next) {
       final fix = next.position;
       if (fix != null &&
@@ -563,11 +748,26 @@ class _DestinationPickerScreenState
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: DashboardLabel('Find a destination'),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
+                          child: Row(
+                            children: [
+                              const Flexible(
+                                flex: 2,
+                                child: DashboardLabel('Find a destination'),
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                flex: 3,
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: _mapSourceButton(
+                                    offlinePacks,
+                                    offlinePack,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                         Padding(
@@ -596,49 +796,11 @@ class _DestinationPickerScreenState
                                   ),
                                 ),
                               ),
-                              PopupMenuButton<String>(
-                                tooltip: 'Map source and offline maps',
-                                onSelected: (value) {
-                                  if (value == 'manage') {
-                                    context.push('/offline-maps');
-                                  } else if (value == 'online') {
-                                    _useOnlineMap();
-                                  } else {
-                                    final pack = offlinePacks.packs.firstWhere(
-                                      (pack) => pack.id == value.substring(5),
-                                    );
-                                    _useOfflinePack(pack);
-                                  }
-                                },
-                                itemBuilder: (_) => [
-                                  const PopupMenuItem(
-                                    value: 'online',
-                                    child: Text('Google Maps · online'),
-                                  ),
-                                  for (final pack in offlinePacks.packs)
-                                    PopupMenuItem(
-                                      value: 'pack:${pack.id}',
-                                      child: Text('${pack.name} · offline'),
-                                    ),
-                                  const PopupMenuItem(
-                                    value: 'manage',
-                                    child: Text('Download offline maps'),
-                                  ),
-                                ],
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
-                                  child: Icon(
-                                    offlineMode
-                                        ? Icons.offline_pin_outlined
-                                        : Icons.layers_outlined,
-                                  ),
-                                ),
-                              ),
                             ],
                           ),
                         ),
+                        if (offlineSuggestion != null)
+                          _offlineBanner(offlineSuggestion),
                         TextField(
                           controller: searchController,
                           textInputAction: TextInputAction.search,

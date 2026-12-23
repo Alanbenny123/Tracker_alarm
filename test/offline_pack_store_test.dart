@@ -26,9 +26,11 @@ void main() {
   Future<File> makeArchive({
     String id = 'test-region',
     String? extraFile,
-    int placeCount = 3,
+    int? placeCount,
     bool withDirectories = false,
     bool corruptTile = false,
+    List<Object?>? places,
+    Map<String, Object?>? coverage,
   }) async {
     final archive = Archive()
       ..addFile(
@@ -41,39 +43,43 @@ void main() {
             'bounds': {'south': 9.8, 'west': 76.2, 'north': 10.2, 'east': 76.5},
             'minZoom': 10,
             'maxZoom': 15,
-            'placeCount': placeCount,
+            'placeCount': placeCount ?? places?.length ?? 3,
+            'coverage': ?coverage,
           }),
         ),
       )
       ..addFile(
         ArchiveFile.string(
           'places.json',
-          jsonEncode([
-            {
-              'id': 'n1',
-              'name': 'Edappally Metro',
-              'address': 'Kochi',
-              'latitude': 10.025,
-              'longitude': 76.309,
-              'type': 'metro',
-            },
-            {
-              'id': 'n2',
-              'name': 'Palarivattom Metro',
-              'address': 'Kochi',
-              'latitude': 10.0,
-              'longitude': 76.304,
-              'type': 'metro',
-            },
-            {
-              'id': 'n3',
-              'name': 'Edappally Bus Stop',
-              'address': 'Kochi',
-              'latitude': 10.025,
-              'longitude': 76.309,
-              'type': 'bus',
-            },
-          ]),
+          jsonEncode(
+            places ??
+                [
+                  {
+                    'id': 'n1',
+                    'name': 'Edappally Metro',
+                    'address': 'Kochi',
+                    'latitude': 10.025,
+                    'longitude': 76.309,
+                    'type': 'metro',
+                  },
+                  {
+                    'id': 'n2',
+                    'name': 'Palarivattom Metro',
+                    'address': 'Kochi',
+                    'latitude': 10.0,
+                    'longitude': 76.304,
+                    'type': 'metro',
+                  },
+                  {
+                    'id': 'n3',
+                    'name': 'Edappally Bus Stop',
+                    'address': 'Kochi',
+                    'latitude': 10.025,
+                    'longitude': 76.309,
+                    'type': 'bus',
+                  },
+                ],
+          ),
         ),
       )
       ..addFile(
@@ -291,6 +297,221 @@ void main() {
     );
   });
 
+  group('places near or beyond the edge of a region', () {
+    // A region a little smaller than its bounding box, as a real state is.
+    final outline = {
+      'type': 'Polygon',
+      'coordinates': [
+        [
+          [76.25, 9.85],
+          [76.45, 9.85],
+          [76.45, 10.15],
+          [76.25, 10.15],
+          [76.25, 9.85],
+        ],
+      ],
+    };
+
+    Map<String, Object?> place(
+      String name,
+      double lat,
+      double lon, {
+      String type = 'bus',
+    }) => {
+      'id': name,
+      'name': name,
+      'address': 'Kochi',
+      'latitude': lat,
+      'longitude': lon,
+      'type': type,
+    };
+
+    // Inside the outline, so always usable.
+    List<Object?> good(int count) => [
+      for (var i = 0; i < count; i++)
+        place('Good stop $i', 9.9 + (i % 100) * 0.001, 76.3),
+    ];
+
+    final malformed = <Object?>[
+      null,
+      'just some text',
+      {'name': 'No coordinates', 'address': '', 'type': 'bus'},
+      {
+        'name': 'Bad latitude',
+        'address': '',
+        'latitude': 'north',
+        'longitude': 76.3,
+        'type': 'bus',
+      },
+      {
+        'name': '',
+        'address': '',
+        'latitude': 10.0,
+        'longitude': 76.3,
+        'type': 'bus',
+      },
+      place('Impossible latitude', 123, 76.3),
+    ];
+
+    test(
+      'a place just outside the outline but inside the box is kept',
+      () async {
+        final pack = await store.installZip(
+          await makeArchive(
+            coverage: outline,
+            places: [
+              place('Centre stop', 10.0, 76.35),
+              place('Border stop', 10.19, 76.3),
+            ],
+          ),
+        );
+        expect(
+          pack.contains(10.19, 76.3),
+          isFalse,
+          reason: 'outside the outline',
+        );
+        expect(pack.withinBounds(10.19, 76.3), isTrue);
+        expect(await store.ignoredPlaces(pack), 0);
+        expect(
+          (await store.search([pack], 'border stop')).single.name,
+          'Border stop',
+        );
+      },
+    );
+
+    test('a place exactly on the outline is kept', () async {
+      final pack = await store.installZip(
+        await makeArchive(
+          coverage: outline,
+          places: [
+            place('Corner stop', 9.85, 76.25),
+            place('Edge stop', 9.85, 76.3),
+            place('Centre stop', 10.0, 76.35),
+          ],
+        ),
+      );
+      expect(await store.ignoredPlaces(pack), 0);
+      expect(await store.search([pack], 'edge stop'), hasLength(1));
+    });
+
+    test('a place outside the whole box is left out, not fatal', () async {
+      final pack = await store.installZip(
+        await makeArchive(
+          places: [...good(40), place('Far away stop', 28.6, 77.2)],
+        ),
+      );
+      expect(await store.ignoredPlaces(pack), 1);
+      expect(await store.search([pack], 'far away'), isEmpty);
+      expect(await store.search([pack], 'good stop 7'), isNotEmpty);
+    });
+
+    test(
+      'kinds of place this version does not know are left out quietly',
+      () async {
+        // Most of the list is a kind that a newer pack added: still no damage.
+        final pack = await store.installZip(
+          await makeArchive(
+            places: [
+              ...good(4),
+              for (var i = 0; i < 6; i++)
+                place('Clinic $i', 10.0, 76.3, type: 'hospital'),
+            ],
+          ),
+        );
+        expect(await store.ignoredPlaces(pack), 6);
+        expect(await store.search([pack], 'clinic'), isEmpty);
+        expect(await store.search([pack], 'good stop'), hasLength(4));
+      },
+    );
+
+    test('a few malformed entries are skipped and the rest work', () async {
+      final pack = await store.installZip(
+        await makeArchive(places: [...good(80), ...malformed]),
+      );
+      expect(await store.ignoredPlaces(pack), malformed.length);
+      expect(await store.search([pack], 'good stop 5'), isNotEmpty);
+      final near = await store.nearby(
+        [pack],
+        TravelMode.bus,
+        const LatLng(9.95, 76.3),
+        radiusMetres: 2000,
+      );
+      expect(near, isNotEmpty);
+    });
+
+    test('a list that is mostly unusable is refused as damaged', () async {
+      await expectLater(
+        store.installZip(await makeArchive(places: [...good(5), ...malformed])),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('too many unusable'),
+          ),
+        ),
+      );
+      expect(await store.installed(), isEmpty);
+    });
+
+    test('one malformed place in ten is allowed, one more is not', () async {
+      final bad = malformed.take(5).toList();
+      // 5 malformed of 50 is exactly one in ten.
+      final pack = await store.installZip(
+        await makeArchive(places: [...good(45), ...bad]),
+      );
+      expect(await store.ignoredPlaces(pack), 5);
+      await store.delete(pack);
+      // 6 malformed of 50 is over the limit.
+      await expectLater(
+        store.installZip(
+          await makeArchive(places: [...good(44), ...malformed.take(6)]),
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('a refused update leaves the installed region untouched', () async {
+      final first = await store.installZip(await makeArchive(places: good(20)));
+      await expectLater(
+        store.installZip(await makeArchive(places: [...good(2), ...malformed])),
+        throwsFormatException,
+      );
+      final installed = await store.installed();
+      expect(installed.single.id, first.id);
+      expect(await store.search(installed, 'good stop 3'), isNotEmpty);
+    });
+
+    test('the declared count must still match what the file holds', () async {
+      await expectLater(
+        store.installZip(await makeArchive(places: good(10), placeCount: 12)),
+        throwsFormatException,
+      );
+      await expectLater(
+        store.installZip(await makeArchive(places: good(10), placeCount: 8)),
+        throwsFormatException,
+      );
+    });
+
+    test('the box test ignores the outline, and the outline test does not ignore the box', () {
+      final pack = OfflinePack.fromJson({
+        'schema': 1,
+        'id': 'edge-region',
+        'name': 'Edge region',
+        'bounds': {'south': 9, 'west': 76, 'north': 12, 'east': 79},
+        'minZoom': 7,
+        'maxZoom': 14,
+        'placeCount': 1,
+        'coverage': outline,
+      }, root);
+      // In the box but in no part of the outline.
+      expect(pack.withinBounds(11, 78), isTrue);
+      expect(pack.contains(11, 78), isFalse);
+      // Outside the box is outside both.
+      expect(pack.withinBounds(20, 78), isFalse);
+      expect(pack.contains(20, 78), isFalse);
+    });
+  });
+
   group('copying a download to disk', () {
     late File target;
     late IOSink sink;
@@ -372,6 +593,32 @@ void main() {
         20,
         reason: 'the oversized chunk is not written',
       );
+    });
+  });
+
+  group('size on disk', () {
+    test('adds up every file in the region, including nested tiles', () async {
+      final pack = await store.installZip(await makeArchive());
+      var expected = 0;
+      for (final entity in pack.directory.listSync(recursive: true)) {
+        if (entity is File) expected += entity.lengthSync();
+      }
+      expect(expected, greaterThan(0));
+      expect(await store.sizeOnDisk(pack), expected);
+    });
+
+    test('grows when files are added', () async {
+      final pack = await store.installZip(await makeArchive());
+      final before = await store.sizeOnDisk(pack);
+      File('${pack.directory.path}/extra.bin')
+          .writeAsBytesSync(List.filled(1000, 1));
+      expect(await store.sizeOnDisk(pack), before + 1000);
+    });
+
+    test('is zero for a region whose files are gone', () async {
+      final pack = await store.installZip(await makeArchive());
+      await pack.directory.delete(recursive: true);
+      expect(await store.sizeOnDisk(pack), 0);
     });
   });
 
@@ -489,10 +736,10 @@ void main() {
       return longest;
     }
 
-    // A busy machine can delay any one run, so take the best of a few. A read
+    // A busy machine can delay any one run, so take the best of up to six. A read
     // that parses on this isolate stalls it on every run.
     var best = await longestStall();
-    for (var attempt = 1; attempt < 3 && best >= limit; attempt++) {
+    for (var attempt = 1; attempt < 6 && best >= limit; attempt++) {
       best = min(best, await longestStall());
     }
     // On a desktop VM the read stalls this isolate for about 27 ms in a

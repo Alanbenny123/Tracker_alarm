@@ -9,6 +9,7 @@ import 'package:geolocator/geolocator.dart';
 import '../models/destination_alarm.dart';
 import '../models/place.dart';
 import '../models/repeat_schedule.dart';
+import '../services/connectivity_probe.dart';
 import '../services/geofence_service.dart';
 import '../services/location_service.dart';
 import '../services/storage_service.dart';
@@ -17,6 +18,9 @@ final storageProvider = ChangeNotifierProvider<StorageService>(
   (ref) => StorageService(),
 );
 final geofenceProvider = Provider<GeofenceService>((ref) => GeofenceService());
+final connectivityProbeProvider = Provider<ConnectivityProbe>(
+  (ref) => const ConnectivityProbe(),
+);
 final locationServiceProvider = Provider<LocationService>(
   (ref) => LocationService(),
 );
@@ -428,13 +432,14 @@ class AlarmController extends ChangeNotifier {
   bool get hasTriggered => _entries.any((entry) => entry.status == 'triggered');
 
   List<AlarmProgress> get ringingAlarms {
-    final ringing = _entries.where((entry) => entry.status == 'triggered').toList()
-      ..sort((a, b) {
-        final order = a.triggeredAt.compareTo(b.triggeredAt);
-        return order != 0
-            ? order
-            : a.alarm.startedAt.compareTo(b.alarm.startedAt);
-      });
+    final ringing =
+        _entries.where((entry) => entry.status == 'triggered').toList()
+          ..sort((a, b) {
+            final order = a.triggeredAt.compareTo(b.triggeredAt);
+            return order != 0
+                ? order
+                : a.alarm.startedAt.compareTo(b.alarm.startedAt);
+          });
     if (ringing.length < 2) return ringing;
     final newest = ringing.last.triggeredAt;
     final presenting = ringing.firstWhere(
@@ -851,7 +856,9 @@ class AlarmController extends ChangeNotifier {
   Future<void> checkVisiblePosition(Position position) async {
     if (_triggering) return;
     final now = DateTime.now();
-    if (position.timestamp.isBefore(now.subtract(const Duration(seconds: 30))) ||
+    if (position.timestamp.isBefore(
+          now.subtract(const Duration(seconds: 30)),
+        ) ||
         position.timestamp.isAfter(now.add(const Duration(seconds: 5)))) {
       return;
     }

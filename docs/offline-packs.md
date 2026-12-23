@@ -39,6 +39,23 @@ The draft is saved as `offline-packs/builds/catalog-to-publish.json`. An individ
 
 The example URL is a placeholder, not a working download. The catalog may contain all 36 regions. A user can install any combination; they do not need a single full-India ZIP. Update the packs and catalog as map data changes. Downloading a prepared pack does not call Google Maps APIs.
 
+## Check every pack before publishing
+
+Install every built pack with the app's own code before you publish or update the catalog. This finds a pack the app would refuse before a person taps Download:
+
+```sh
+flutter test test/offline_pack_artifact_test.dart \
+  --dart-define=OFFLINE_PACK_DIR=$PWD/offline-packs/builds
+```
+
+It takes about a minute and a half for all 36 regions. It reports a pack the app would refuse, and also a pack that makes the app leave out even one place, because that points to a problem in the builder. Use `OFFLINE_PACK_PATH` instead to check one ZIP. Old ZIPs left in the folder are checked too, so delete ones you will not publish.
+
+What the app tolerates, and what it refuses:
+
+- A place only has to be inside the region's **bounding box**. The outline stored in `pack.json` is a simplified copy of the real border (`simplify(0.0005)`, about 55 m), so a few places right at the border can sit just outside it. Those are kept. Before this was fixed, such a place made the whole region fail with "Offline place outside pack" (Andhra Pradesh, Bihar and West Bengal each had one to three).
+- A place that is malformed, outside the box, or of a kind this version does not know is left out, and the region still installs.
+- The region is refused as damaged if more than one place in ten is malformed (kinds the app does not know are not counted), if the file holds a different number of places than `placeCount` says, or if anything else in the archive is invalid.
+
 ## Validation and licensing
 
 The app checks archive paths, size, tile format, metadata, and the place count before installation. A previously installed pack is retained if a replacement fails validation. Verify a real ZIP with:

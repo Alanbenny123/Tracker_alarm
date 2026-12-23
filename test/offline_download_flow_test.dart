@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:tracker_alarm/features/map/offline_maps_screen.dart';
+import 'package:tracker_alarm/models/offline_map_args.dart';
 import 'package:tracker_alarm/providers/offline_packs_provider.dart';
 import 'package:tracker_alarm/services/offline_pack_store.dart';
 
@@ -52,8 +54,17 @@ class _Controller extends OfflinePacksController {
     String? name,
   }) async {
     calls.add((url: url, sha256: sha256, bytes: bytes, name: name));
+    if (addsRegion) {
+      final id = url.pathSegments.last.replaceAll('.zip', '');
+      if (!packs.any((pack) => pack.id == id)) {
+        packs = [...packs, _installedRegion(id, name ?? id)];
+      }
+    }
     return OfflineDownloadSummary(installed: [name ?? 'offline map']);
   }
+
+  /// When true, a download leaves its region installed, as a real one does.
+  bool addsRegion = false;
 
   @override
   Future<OfflineDownloadSummary> downloadAll(
@@ -75,19 +86,22 @@ class _Controller extends OfflinePacksController {
   }
 }
 
-OfflinePack _installedKerala() => OfflinePack(
-  id: 'kerala',
-  name: 'Kerala',
-  directory: Directory('kerala'),
-  south: 8,
-  west: 74,
-  north: 13,
-  east: 77,
-  minZoom: 7,
-  maxZoom: 14,
-  tileMaxZoom: 14,
-  placeCount: 3,
-);
+OfflinePack _installedRegion(String id, String name, {int places = 3}) =>
+    OfflinePack(
+      id: id,
+      name: name,
+      directory: Directory(id),
+      south: 8,
+      west: 74,
+      north: 13,
+      east: 77,
+      minZoom: 7,
+      maxZoom: 14,
+      tileMaxZoom: 14,
+      placeCount: places,
+    );
+
+OfflinePack _installedKerala() => _installedRegion('kerala', 'Kerala');
 
 void main() {
   late _Controller controller;
@@ -149,7 +163,7 @@ void main() {
       expect(call.sha256, 'a' * 64);
       expect(call.bytes, 150 * _megabyte);
       expect(call.name, 'Kerala');
-      expect(find.text('Offline map installed.'), findsOneWidget);
+      expect(find.text('Kerala installed'), findsOneWidget);
     });
 
     testWidgets('a region with no listed size does not claim one', (
@@ -284,6 +298,20 @@ void main() {
         top(tester, 'Could not download offline map: boom'),
         lessThan(top(tester, 'Installed regions')),
       );
+    });
+
+    testWidgets('a failure can be dismissed, and stays gone', (tester) async {
+      await openScreen(tester);
+      controller.show(
+        () => controller.error = 'Could not download Bihar: boom',
+      );
+      await tester.pump();
+      expect(find.text('Could not download Bihar: boom'), findsOneWidget);
+      await tester.tap(find.byTooltip('Dismiss'));
+      await tester.pump();
+      expect(find.text('Could not download Bihar: boom'), findsNothing);
+      expect(find.byTooltip('Dismiss'), findsNothing);
+      expect(controller.error, isNull);
     });
 
     testWidgets('nothing is shown at the top when idle', (tester) async {
@@ -538,6 +566,201 @@ void main() {
       await tester.pump();
       expect(find.text('Cancelling…'), findsOneWidget);
       expect(find.text('Cancel'), findsNothing);
+    });
+  });
+
+  group('what is installed', () {
+    testWidgets('a region shows its size and a readable place count', (
+      tester,
+    ) async {
+      await openScreen(tester);
+      controller.show(() {
+        controller.packs = [
+          _installedRegion('kerala', 'Kerala', places: 52000),
+        ];
+        controller.packBytes['kerala'] = 38 * _megabyte;
+      });
+      await tester.pump();
+      expect(find.text('38.0 MB · 52,000 places · zoom 7–14'), findsOneWidget);
+    });
+
+    testWidgets('without a size yet it still shows the places and zoom', (
+      tester,
+    ) async {
+      await openScreen(tester);
+      controller.show(() {
+        controller.packs = [
+          _installedRegion('kerala', 'Kerala', places: 1234567),
+        ];
+      });
+      await tester.pump();
+      expect(find.text('1,234,567 places · zoom 7–14'), findsOneWidget);
+    });
+
+    testWidgets('a total line says how much room the regions take', (
+      tester,
+    ) async {
+      await openScreen(tester);
+      controller.show(() {
+        controller.packs = [_installedKerala()];
+        controller.packBytes['kerala'] = 38 * _megabyte;
+      });
+      await tester.pump();
+      expect(find.text('On this phone: 38.0 MB in 1 region'), findsOneWidget);
+
+      controller.show(() {
+        controller.packs = [_installedKerala(), _installedRegion('goa', 'Goa')];
+        controller.packBytes['goa'] = 120 * _megabyte;
+      });
+      await tester.pump();
+      expect(find.text('On this phone: 158 MB in 2 regions'), findsOneWidget);
+    });
+
+    testWidgets('no total is claimed while any region is unmeasured', (
+      tester,
+    ) async {
+      await openScreen(tester);
+      controller.show(() {
+        controller.packs = [_installedKerala(), _installedRegion('goa', 'Goa')];
+        controller.packBytes['kerala'] = 38 * _megabyte;
+      });
+      await tester.pump();
+      expect(find.textContaining('On this phone'), findsNothing);
+    });
+
+    testWidgets('no total line with nothing installed', (tester) async {
+      await openScreen(tester);
+      expect(find.textContaining('On this phone'), findsNothing);
+    });
+  });
+
+  group('offering the map after a download', () {
+    String? pickedRegion;
+
+    Future<void> openWithRouter(WidgetTester tester) async {
+      controller = _Controller()..addsRegion = true;
+      pickedRegion = null;
+      tester.view.physicalSize = const Size(400, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const OfflineMapsScreen()),
+          GoRoute(
+            path: '/pick',
+            builder: (_, state) {
+              pickedRegion = (state.extra as OfflineMapArgs).packId;
+              return const Scaffold(body: Text('The map screen'));
+            },
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [offlinePacksProvider.overrideWith((ref) => controller)],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pump();
+    }
+
+    Future<void> downloadKerala(WidgetTester tester) async {
+      await tester.tap(find.text('Kerala'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Download'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('the message names the region and opens its map', (
+      tester,
+    ) async {
+      await openWithRouter(tester);
+      await downloadKerala(tester);
+      expect(find.text('Kerala installed'), findsOneWidget);
+      // The message slides up from the screen edge before it can be tapped.
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Use on map'), findsOneWidget);
+
+      await tester.tap(find.text('Use on map'));
+      await tester.pumpAndSettle();
+      expect(find.text('The map screen'), findsOneWidget);
+      expect(pickedRegion, 'kerala');
+    });
+
+    testWidgets('a pasted link also offers the region that arrived', (
+      tester,
+    ) async {
+      await openWithRouter(tester);
+      final linkField = find.widgetWithText(TextField, 'Pack link (HTTPS)');
+      // The list is built lazily, so the field only exists once scrolled to.
+      await tester.scrollUntilVisible(
+        linkField,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(linkField, 'https://example.com/custom.zip');
+      await tester.ensureVisible(find.text('Download pack'));
+      await tester.tap(find.text('Download pack'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Offline map installed.'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.tap(find.text('Use on map'));
+      await tester.pumpAndSettle();
+      expect(pickedRegion, 'custom');
+    });
+
+    testWidgets('picking several regions offers no single map', (tester) async {
+      await openWithRouter(tester);
+      await tester.tap(find.text('Select several'));
+      await tester.pump();
+      await tester.tap(find.text('Kerala'));
+      await tester.tap(find.text('Assam'));
+      await tester.pump();
+      await tester.tap(find.textContaining('Download 2 regions'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Download'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Installed all 2 regions.'), findsOneWidget);
+      expect(find.text('Use on map'), findsNothing);
+    });
+
+    testWidgets('no button when the region did not actually arrive', (
+      tester,
+    ) async {
+      await openWithRouter(tester);
+      controller.addsRegion =
+          false; // the download "succeeds" but nothing is installed
+      await downloadKerala(tester);
+      expect(find.text('Kerala installed'), findsOneWidget);
+      expect(find.text('Use on map'), findsNothing);
+    });
+
+    testWidgets('without a router there is still a message, just no button', (
+      tester,
+    ) async {
+      await openScreen(tester);
+      controller.addsRegion = true;
+      await tester.tap(find.text('Kerala'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Download'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Kerala installed'), findsOneWidget);
+      expect(find.text('Use on map'), findsNothing);
     });
   });
 }
